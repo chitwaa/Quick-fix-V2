@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="QuickFix - Register as a verified technician.">
+  <title>Technician Registration | QuickFix</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="main-content">
+    <div class="container-sm" id="wizardContainer">
+
+      <a href="areyouatechnician.html" class="back-link">&larr; Back</a>
+
+      <div class="stack-center mb-lg">
+        <span class="badge badge-primary mb-sm">TECHNICIAN VERIFICATION</span>
+        <h1 style="font-size:1.9rem;">Register as a Technician</h1>
+        <p>Complete the steps below to submit your application for review.</p>
+      </div>
+
+      <!-- Step indicator -->
+      <div class="card mb-lg step-indicator" id="stepIndicator">
+        <div class="step-dot active" data-step="1"><span class="badge badge-primary">1</span><small>Personal</small></div>
+        <div class="step-line"></div>
+        <div class="step-dot" data-step="2"><span class="badge badge-primary">2</span><small>Professional</small></div>
+        <div class="step-line"></div>
+        <div class="step-dot" data-step="3"><span class="badge badge-primary">3</span><small>Documents</small></div>
+        <div class="step-line"></div>
+        <div class="step-dot" data-step="4"><span class="badge badge-primary">4</span><small>Review</small></div>
+      </div>
+
+      <form id="regForm" novalidate>
+
+        <!-- STEP 1 — Personal Information -->
+        <section class="card form-step" data-step="1">
+          <h2 class="mb-md">Personal Information</h2>
+          <div class="stack">
+            <div class="form-group">
+              <label class="form-label" for="fullName">Full Name</label>
+              <input class="form-input" type="text" id="fullName" required>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="phone">Phone Number</label>
+                <input class="form-input" type="tel" id="phone" placeholder="09XXXXXXXX" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="email">Email Address</label>
+                <input class="form-input" type="email" id="email" required>
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="nrcNumber">NRC / National ID Number</label>
+                <input class="form-input" type="text" id="nrcNumber" placeholder="XXXXXX/XX/X" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="dob">Date of Birth</label>
+                <input class="form-input" type="date" id="dob" required>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="address">Residential Address</label>
+              <input class="form-input" type="text" id="address" required>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="province">Province</label>
+                <select class="form-select" id="province" required>
+                  <option value="">Select province</option>
+                  <option>Central</option><option>Copperbelt</option><option>Eastern</option>
+                  <option>Luapula</option><option>Lusaka</option><option>Muchinga</option>
+                  <option>Northern</option><option>North-Western</option><option>Southern</option><option>Western</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="city">City / Town</label>
+                <input class="form-input" type="text" id="city" required>
+              </div>
+            </div>
+          </div>
+          <div class="step-actions">
+            <span></span>
+            <button type="button" class="btn btn-primary" data-next>Continue</button>
+          </div>
+        </section>
+
+        <!-- STEP 2 — Professional Information -->
+        <section class="card form-step" data-step="2" hidden>
+          <h2 class="mb-md">Professional Information</h2>
+          <div class="stack">
+            <div class="form-group">
+              <label class="form-label" for="trade">Technician Type / Trade</label>
+              <select class="form-select" id="trade" required>
+                <option value="">Select trade</option>
+                <option>Electrician</option><option>Plumber</option><option>Mechanic</option>
+                <option>Welder</option><option>Carpenter</option><option>HVAC Technician</option>
+                <option>Computer/IT Technician</option><option>Phone Repair Technician</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+            <div class="form-group" id="otherTradeGroup" hidden>
+              <label class="form-label" for="otherTrade">Please specify your trade</label>
+              <input class="form-input" type="text" id="otherTrade">
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="experience">Years of Experience</label>
+                <input class="form-input" type="number" id="experience" min="0" max="60" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="serviceAreas">Service Areas</label>
+                <input class="form-input" type="text" id="serviceAreas" placeholder="e.g. Kafue, Chilanga">
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="skills">Skills / Specializations</label>
+              <input class="form-input" type="text" id="skills" placeholder="e.g. Pipe fitting, leak detection">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="bio">Professional Biography</label>
+              <textarea class="form-textarea" id="bio" rows="3" required></textarea>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="prevWork">Previous Work Experience</label>
+              <textarea class="form-textarea" id="prevWork" rows="3"></textarea>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="rates">Service Charges / Rates</label>
+              <input class="form-input" type="text" id="rates" placeholder="e.g. From K150">
+            </div>
+          </div>
+          <div class="step-actions">
+            <button type="button" class="btn btn-secondary" data-back>Back</button>
+            <button type="button" class="btn btn-primary" data-next>Continue</button>
+          </div>
+        </section>
+
+        <!-- STEP 3 — Verification Documents -->
+        <section class="card form-step" data-step="3" hidden>
+          <h2 class="mb-xs">Required Verification Documents</h2>
+          <p class="mb-md">Accepted formats: JPG, PNG, PDF.</p>
+
+          <div class="stack" id="uploadList">
+            <!-- upload rows injected by JS -->
+          </div>
+
+          <div class="step-actions">
+            <button type="button" class="btn btn-secondary" data-back>Back</button>
+            <button type="button" class="btn btn-primary" data-next>Continue</button>
+          </div>
+        </section>
+
+        <!-- STEP 4 — Review -->
+        <section class="card form-step" data-step="4" hidden>
+          <h2 class="mb-md">Review Application</h2>
+
+          <div class="review-block">
+            <h3 class="mb-sm">Personal Information</h3>
+            <div class="review-grid" id="reviewPersonal"></div>
+          </div>
+
+          <div class="review-block">
+            <h3 class="mb-sm">Professional Information</h3>
+            <div class="review-grid" id="reviewProfessional"></div>
+          </div>
+
+          <div class="review-block">
+            <h3 class="mb-sm">Uploaded Documents</h3>
+            <div class="review-docs" id="reviewDocs"></div>
+          </div>
+
+          <div class="stack mb-md" style="margin-top:var(--space-lg);">
+            <label class="check-row"><input type="checkbox" id="confirm1" required> I confirm that the information provided is accurate.</label>
+            <label class="check-row"><input type="checkbox" id="confirm2" required> I confirm that the uploaded documents belong to me.</label>
+            <label class="check-row"><input type="checkbox" id="confirm3" required> I agree to the technician verification requirements.</label>
+          </div>
+
+          <div class="step-actions">
+            <button type="button" class="btn btn-secondary" data-back>Back</button>
+            <button type="submit" class="btn btn-primary" id="submitBtn">Submit for Verification</button>
+          </div>
+        </section>
+
+      </form>
+
+      <!-- Confirmation screen -->
+      <div class="card stack-center" id="confirmScreen" hidden>
+        <div class="mb-md" style="width:56px;height:56px;border-radius:50%;background:rgba(34,197,94,.12);border:1px solid rgba(34,197,94,.35);display:flex;align-items:center;justify-content:center;font-size:1.6rem;color:#4ade80;">✓</div>
+        <h1 style="font-size:1.6rem;">Verification Submitted</h1>
+        <p class="mb-lg">Your technician application has been submitted successfully and is now waiting for administrator review.</p>
+        <div class="card mb-lg" style="background:rgba(255,255,255,.03);">
+          <p style="color:var(--text-muted);font-size:.8rem;margin-bottom:.2rem;">Application ID</p>
+          <strong id="confirmAppId" style="font-size:1.2rem;color:#fff;">TECH-2026-00000</strong>
+          <div class="mt-sm"><span class="badge badge-warning" id="confirmStatus">Under Review</span></div>
+        </div>
+        <a href="index.html" class="btn btn-primary btn-full">Back to QuickFix</a>
+        <a href="admin-dashboard.html" class="btn btn-secondary btn-full mt-sm">View Admin Dashboard (demo)</a>
+      </div>
+
+    </div>
+  </main>
+
+  <footer class="footer">
+    <p>© 2026 QuickFix. Connecting customers with skilled technicians.</p>
+  </footer>
+
+  <style>
+    /* Layout additions consistent with existing tokens — no new design system */
+    .form-row{display:grid;grid-template-columns:1fr 1fr;gap:var(--space-md)}
+    @media(max-width:560px){.form-row{grid-template-columns:1fr}}
+    .form-textarea{width:100%;font:inherit;font-size:.92rem;color:var(--text-main);background:rgba(255,255,255,.05);border:1px solid var(--border);border-radius:var(--radius);padding:.75rem 1rem;outline:none;transition:.2s;resize:vertical}
+    .form-textarea:focus{border-color:var(--primary);box-shadow:0 0 0 2px rgba(37,99,235,.3)}
+    .form-select{width:100%;font:inherit;font-size:.92rem;color:var(--text-main);background:rgba(255,255,255,.05);border:1px solid var(--border);border-radius:var(--radius);padding:.75rem 1rem;outline:none;transition:.2s}
+    .form-select:focus{border-color:var(--primary);box-shadow:0 0 0 2px rgba(37,99,235,.3)}
+
+    .step-indicator{display:flex;align-items:center;padding:var(--space-md) var(--space-lg)}
+    .step-dot{display:flex;flex-direction:column;align-items:center;gap:.3rem;opacity:.45}
+    .step-dot.active,.step-dot.done{opacity:1}
+    .step-dot small{font-size:.68rem;color:var(--text-muted);white-space:nowrap}
+    .step-dot.active small{color:var(--text-main)}
+    .step-dot .badge{background:rgba(255,255,255,.06);color:var(--text-muted);border:1px solid var(--border)}
+    .step-dot.active .badge,.step-dot.done .badge{background:rgba(37,99,235,.2);color:#60a5fa;border-color:rgba(37,99,235,.4)}
+    .step-line{flex:1;height:1px;background:var(--border);margin:0 .4rem;margin-bottom:1.1rem}
+
+    .step-actions{display:flex;justify-content:space-between;align-items:center;margin-top:var(--space-lg);padding-top:var(--space-lg);border-top:1px solid var(--border)}
+
+    .upload-row{border:1px solid var(--border);border-radius:var(--radius);padding:var(--space-md);background:rgba(255,255,255,.03)}
+    .upload-row-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:.5rem}
+    .upload-row-head strong{font-size:.88rem}
+    .upload-row-head small{color:var(--text-muted);font-size:.75rem}
+    .upload-dropzone{display:flex;align-items:center;justify-content:center;gap:.5rem;border:1px dashed var(--border);border-radius:var(--radius);padding:.9rem;font-size:.82rem;color:var(--text-muted);cursor:pointer;transition:.2s}
+    .upload-dropzone:hover{border-color:rgba(37,99,235,.5);color:var(--text-main)}
+    .upload-file{display:none;align-items:center;gap:.75rem;padding:.6rem .75rem;border:1px solid var(--border);border-radius:var(--radius);background:rgba(255,255,255,.04)}
+    .upload-file.visible{display:flex}
+    .upload-thumb{width:38px;height:38px;border-radius:6px;object-fit:cover;background:rgba(255,255,255,.06);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:.7rem;color:var(--text-muted)}
+    .upload-meta{flex:1;min-width:0}
+    .upload-meta strong{display:block;font-size:.82rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .upload-meta small{color:var(--text-muted);font-size:.72rem}
+    .upload-progress{height:4px;border-radius:2px;background:rgba(255,255,255,.08);margin-top:.35rem;overflow:hidden}
+    .upload-progress-bar{height:100%;width:0%;background:var(--primary);transition:width .25s ease}
+    .upload-remove{background:none;border:none;color:#f87171;font-size:.75rem;cursor:pointer;font-weight:600}
+    .upload-thumbs-row{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.5rem}
+    .upload-thumbs-row .upload-thumb-item{position:relative;width:56px;height:56px}
+    .upload-thumbs-row img{width:100%;height:100%;object-fit:cover;border-radius:6px;border:1px solid var(--border)}
+    .upload-thumbs-row .remove-x{position:absolute;top:-6px;right:-6px;width:18px;height:18px;border-radius:50%;background:#0b1329;border:1px solid var(--border);color:#f87171;font-size:.65rem;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center}
+
+    .review-block{margin-bottom:var(--space-lg);padding-bottom:var(--space-lg);border-bottom:1px solid var(--border)}
+    .review-block:last-of-type{border-bottom:none}
+    .review-grid{display:grid;grid-template-columns:1fr 1fr;gap:.6rem 1rem}
+    @media(max-width:560px){.review-grid{grid-template-columns:1fr}}
+    .review-grid div span{display:block;color:var(--text-muted);font-size:.72rem}
+    .review-grid div strong{font-size:.85rem;color:var(--text-main);word-break:break-word}
+    .review-docs{display:flex;flex-wrap:wrap;gap:.5rem}
+    .review-doc-chip{display:flex;align-items:center;gap:.4rem;padding:.4rem .7rem;border:1px solid var(--border);border-radius:999px;font-size:.75rem;background:rgba(255,255,255,.03)}
+    .review-doc-chip.ok{color:#86efac}
+    .review-doc-chip.missing{color:#f87171}
+
+    .check-row{display:flex;align-items:flex-start;gap:.6rem;font-size:.85rem;color:var(--text-main);cursor:pointer}
+    .check-row input{margin-top:.2rem}
+
+    .badge-warning{background:rgba(250,204,21,.15);color:#facc15;border:1px solid rgba(250,204,21,.35)}
+    .badge-success{background:rgba(34,197,94,.15);color:#4ade80;border:1px solid rgba(34,197,94,.35)}
+    .badge-danger{background:rgba(248,113,113,.15);color:#f87171;border:1px solid rgba(248,113,113,.35)}
+    .mt-sm{margin-top:var(--space-sm)}
+
+    @media(max-width:480px){.step-dot small{display:none}}
+  </style>
+
+  <script>
+    // ---------- Document definitions ----------
+    const DOC_DEFS = [
+      { id: "nrcFront", label: "NRC / National ID — Front", required: true, multiple: false },
+      { id: "nrcBack", label: "NRC / National ID — Back", required: true, multiple: false },
+      { id: "certificate", label: "Professional Certificate", required: true, multiple: false },
+      { id: "license", label: "Trade / Business License (if applicable)", required: false, multiple: false },
+      { id: "proofOfAddress", label: "Proof of Address", required: true, multiple: false },
+      { id: "profilePhoto", label: "Profile Photo", required: true, multiple: false },
+      { id: "previousWork", label: "Previous Work (multiple images)", required: false, multiple: true }
+    ];
+
+    const uploads = {}; // id -> {name,type,size,dataUrl} or array for multiple
+
+    function formatSize(bytes){
+      if(bytes < 1024) return bytes + " B";
+      if(bytes < 1024*1024) return (bytes/1024).toFixed(1) + " KB";
+      return (bytes/(1024*1024)).toFixed(1) + " MB";
+    }
+
+    function buildUploadRows(){
+      const list = document.getElementById("uploadList");
+      DOC_DEFS.forEach(def => {
+        const row = document.createElement("div");
+        row.className = "upload-row";
+        row.innerHTML = `
+          <div class="upload-row-head">
+            <strong>${def.label}${def.required ? "" : " (optional)"}</strong>
+            <small>${def.multiple ? "Multiple allowed" : "JPG, PNG or PDF"}</small>
+          </div>
+          <label class="upload-dropzone" for="file-${def.id}">
+            ⬆ Click to ${def.multiple ? "add images" : "upload file"}
+          </label>
+          <input type="file" id="file-${def.id}" accept=".jpg,.jpeg,.png,.pdf" ${def.multiple ? "multiple" : ""} hidden>
+          ${def.multiple
+            ? `<div class="upload-thumbs-row" id="thumbs-${def.id}"></div>`
+            : `<div class="upload-file" id="filerow-${def.id}">
+                 <div class="upload-thumb" id="thumb-${def.id}">FILE</div>
+                 <div class="upload-meta">
+                   <strong id="fname-${def.id}"></strong>
+                   <small id="fmeta-${def.id}"></small>
+                   <div class="upload-progress"><div class="upload-progress-bar" id="fprog-${def.id}"></div></div>
+                 </div>
+                 <button type="button" class="upload-remove" data-remove="${def.id}">Remove</button>
+               </div>`
+          }
+        `;
+        list.appendChild(row);
+
+        const input = row.querySelector(`#file-${def.id}`);
+        input.addEventListener("change", () => handleFiles(def, input.files));
+
+        if(!def.multiple){
+          row.querySelector(`[data-remove="${def.id}"]`).addEventListener("click", () => removeFile(def.id));
+        }
+      });
+    }
+
+    function readAsDataUrl(file){
+      return new Promise(resolve => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function handleFiles(def, fileList){
+      const files = Array.from(fileList);
+      if(files.length === 0) return;
+
+      if(!def.multiple){
+        const file = files[0];
+        const isImage = file.type.startsWith("image/");
+        const dataUrl = isImage ? await readAsDataUrl(file) : null;
+        uploads[def.id] = { name: file.name, type: file.type || "unknown", size: file.size, dataUrl };
+
+        const fileRow = document.getElementById(`filerow-${def.id}`);
+        document.getElementById(`fname-${def.id}`).textContent = file.name;
+        document.getElementById(`fmeta-${def.id}`).textContent = `${(file.type||"file").split("/")[1]?.toUpperCase()||"FILE"} • ${formatSize(file.size)}`;
+        const thumb = document.getElementById(`thumb-${def.id}`);
+        thumb.innerHTML = "";
+        if(isImage){ const img = document.createElement("img"); img.src = dataUrl; img.className = "upload-thumb"; img.style.objectFit="cover"; thumb.replaceWith(img); img.id = `thumb-${def.id}`; }
+        fileRow.classList.add("visible");
+        simulateProgress(document.getElementById(`fprog-${def.id}`));
+      } else {
+        if(!uploads[def.id]) uploads[def.id] = [];
+        for(const file of files){
+          const isImage = file.type.startsWith("image/");
+          const dataUrl = isImage ? await readAsDataUrl(file) : null;
+          const item = { name: file.name, type: file.type || "unknown", size: file.size, dataUrl };
+          uploads[def.id].push(item);
+          const thumbsRow = document.getElementById(`thumbs-${def.id}`);
+          const wrap = document.createElement("div");
+          wrap.className = "upload-thumb-item";
+          const idx = uploads[def.id].length - 1;
+          wrap.innerHTML = `<img src="${dataUrl || ''}" alt="${item.name}" title="${item.name}"><span class="remove-x" data-multi-remove="${def.id}:${idx}">✕</span>`;
+          thumbsRow.appendChild(wrap);
+        }
+        document.querySelectorAll(`[data-multi-remove^="${def.id}:"]`).forEach(btn => {
+          btn.onclick = () => {
+            const [, idxStr] = btn.dataset.multiRemove.split(":");
+            uploads[def.id].splice(Number(idxStr), 1);
+            renderMultiThumbs(def.id);
+          };
+        });
+      }
+    }
+
+    function renderMultiThumbs(id){
+      const thumbsRow = document.getElementById(`thumbs-${id}`);
+      thumbsRow.innerHTML = "";
+      (uploads[id]||[]).forEach((item, idx) => {
+        const wrap = document.createElement("div");
+        wrap.className = "upload-thumb-item";
+        wrap.innerHTML = `<img src="${item.dataUrl || ''}" alt="${item.name}" title="${item.name}"><span class="remove-x" data-multi-remove="${id}:${idx}">✕</span>`;
+        thumbsRow.appendChild(wrap);
+      });
+      thumbsRow.querySelectorAll(".remove-x").forEach(btn => {
+        btn.onclick = () => {
+          const [, idxStr] = btn.dataset.multiRemove.split(":");
+          uploads[id].splice(Number(idxStr), 1);
+          renderMultiThumbs(id);
+        };
+      });
+    }
+
+    function removeFile(id){
+      delete uploads[id];
+      document.getElementById(`filerow-${id}`).classList.remove("visible");
+      document.getElementById(`file-${id}`).value = "";
+      document.getElementById(`fprog-${id}`).style.width = "0%";
+    }
+
+    function simulateProgress(bar){
+      bar.style.width = "0%";
+      let pct = 0;
+      const iv = setInterval(() => {
+        pct += Math.random()*30 + 15;
+        if(pct >= 100){ pct = 100; clearInterval(iv); }
+        bar.style.width = pct + "%";
+      }, 120);
+    }
+
+    buildUploadRows();
+
+    // ---------- Step navigation ----------
+    let currentStep = 1;
+    const totalSteps = 4;
+
+    function goToStep(step){
+      document.querySelectorAll(".form-step").forEach(s => s.hidden = Number(s.dataset.step) !== step);
+      document.querySelectorAll(".step-dot").forEach(dot => {
+        const n = Number(dot.dataset.step);
+        dot.classList.toggle("active", n === step);
+        dot.classList.toggle("done", n < step);
+      });
+      currentStep = step;
+      if(step === 4) buildReview();
+      window.scrollTo({top:0, behavior:"smooth"});
+    }
+
+    function validateStep(step){
+      const section = document.querySelector(`.form-step[data-step="${step}"]`);
+      const requiredFields = section.querySelectorAll("[required]");
+      for(const field of requiredFields){
+        if(field.offsetParent === null) continue; // skip hidden (e.g. otherTrade when not shown)
+        if(!field.value){
+          field.focus();
+          return false;
+        }
+      }
+      if(step === 3){
+        const missing = DOC_DEFS.filter(d => d.required && !uploads[d.id]);
+        if(missing.length){
+          alert("Please upload required documents: " + missing.map(d=>d.label).join(", "));
+          return false;
+        }
+      }
+      return true;
+    }
+
+    document.querySelectorAll("[data-next]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        if(validateStep(currentStep)) goToStep(Math.min(currentStep+1, totalSteps));
+      });
+    });
+    document.querySelectorAll("[data-back]").forEach(btn => {
+      btn.addEventListener("click", () => goToStep(Math.max(currentStep-1, 1)));
+    });
+
+    document.getElementById("trade").addEventListener("change", (e) => {
+      document.getElementById("otherTradeGroup").hidden = e.target.value !== "Other";
+    });
+
+    // ---------- Review ----------
+    function val(id){ return document.getElementById(id).value.trim(); }
+
+    function buildReview(){
+      const trade = val("trade") === "Other" ? val("otherTrade") : val("trade");
+
+      document.getElementById("reviewPersonal").innerHTML = [
+        ["Full Name", val("fullName")],
+        ["Phone Number", val("phone")],
+        ["Email Address", val("email")],
+        ["NRC Number", val("nrcNumber")],
+        ["Date of Birth", val("dob")],
+        ["Residential Address", val("address")],
+        ["Province", val("province")],
+        ["City / Town", val("city")]
+      ].map(([label,v]) => `<div><span>${label}</span><strong>${v || "—"}</strong></div>`).join("");
+
+      document.getElementById("reviewProfessional").innerHTML = [
+        ["Trade", trade],
+        ["Years of Experience", val("experience")],
+        ["Service Areas", val("serviceAreas") || "—"],
+        ["Skills / Specializations", val("skills") || "—"],
+        ["Rates", val("rates") || "—"],
+        ["Biography", val("bio")],
+        ["Previous Work Experience", val("prevWork") || "—"]
+      ].map(([label,v]) => `<div><span>${label}</span><strong>${v}</strong></div>`).join("");
+
+      document.getElementById("reviewDocs").innerHTML = DOC_DEFS.map(def => {
+        const present = def.multiple ? (uploads[def.id]||[]).length > 0 : !!uploads[def.id];
+        const count = def.multiple ? ` (${(uploads[def.id]||[]).length})` : "";
+        return `<span class="review-doc-chip ${present ? 'ok' : 'missing'}">${present ? '✓' : '—'} ${def.label}${count}</span>`;
+      }).join("");
+    }
+
+    // ---------- Submit ----------
+    document.getElementById("regForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      if(!document.getElementById("confirm1").checked ||
+         !document.getElementById("confirm2").checked ||
+         !document.getElementById("confirm3").checked){
+        alert("Please confirm all three statements before submitting.");
+        return;
+      }
+
+      const trade = val("trade") === "Other" ? val("otherTrade") : val("trade");
+      const appId = "TECH-2026-" + String(Math.floor(10000 + Math.random()*89999));
+
+      const application = {
+        appId,
+        status: "Under Review",
+        submittedAt: new Date().toISOString(),
+        personal: {
+          fullName: val("fullName"), phone: val("phone"), email: val("email"),
+          nrcNumber: val("nrcNumber"), dob: val("dob"), address: val("address"),
+          province: val("province"), city: val("city")
+        },
+        professional: {
+          trade, experience: val("experience"), serviceAreas: val("serviceAreas"),
+          skills: val("skills"), bio: val("bio"), prevWork: val("prevWork"), rates: val("rates")
+        },
+        documents: uploads,
+        rejectionReason: null
+      };
+
+      const store = JSON.parse(localStorage.getItem("quickfix_applications") || "[]");
+      store.push(application);
+      localStorage.setItem("quickfix_applications", JSON.stringify(store));
+
+      document.getElementById("wizardContainer").querySelectorAll(":scope > .card, :scope > .stack-center, #stepIndicator, #regForm").forEach(el => {
+        if(el.id !== "confirmScreen") el.hidden = true;
+      });
+      document.querySelector(".back-link").hidden = true;
+      document.getElementById("confirmAppId").textContent = appId;
+      document.getElementById("confirmScreen").hidden = false;
+    });
+  </script>
+</body>
+</html>

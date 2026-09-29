@@ -1,1 +1,3 @@
-# Quick-fix-V2
+# QuickFix
+
+First concept of landing page lol

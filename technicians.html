@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="QuickFix - Find and hire trusted local technicians.">
+  <title>Find a Technician | QuickFix</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="main-content">
+    <div class="container">
+
+      <div class="stack-center mb-xl">
+        <span class="badge badge-primary mb-sm">QUICKFIX</span>
+        <h1>Find a Technician</h1>
+        <p>Find a skilled tradesman near you and get your job fixed quickly.</p>
+      </div>
+
+      <div class="card mb-lg">
+        <div class="form-group">
+          <label class="form-label" for="search">What service do you need?</label>
+          <input class="form-input" type="search" id="search"
+                 placeholder="Search plumbers, electricians, painters..." autocomplete="off">
+        </div>
+
+        <div class="stack">
+          <span class="form-label">Browse by trade</span>
+          <div class="category-list">
+            <button class="category-btn active" data-category="all">All</button>
+            <button class="category-btn" data-category="plumber">Plumbers</button>
+            <button class="category-btn" data-category="electrician">Electricians</button>
+            <button class="category-btn" data-category="carpenter">Carpenters</button>
+            <button class="category-btn" data-category="painter">Painters</button>
+            <button class="category-btn" data-category="mechanic">Mechanics</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="results-header">
+        <div>
+          <h2>Available Technicians</h2>
+          <p id="resultCount">6 technicians available</p>
+        </div>
+        <select class="form-select sort-select" id="sortBy" aria-label="Sort technicians">
+          <option value="recommended">Recommended</option>
+          <option value="rating">Highest rated</option>
+          <option value="price-low">Lowest price</option>
+        </select>
+      </div>
+
+      <div class="technician-grid" id="technicianGrid">
+
+        <article class="card technician-card" data-name="John Banda" data-category="plumber" data-rating="4.9" data-price="150">
+          <div class="technician-top">
+            <div class="avatar">JB</div>
+            <span class="availability">Available</span>
+          </div>
+          <div class="technician-info">
+            <div class="name-row"><h3>John Banda</h3><span class="verified">✓</span></div>
+            <p class="trade">Plumber</p>
+            <div class="rating"><span>★</span> 4.9 <small>(42 jobs)</small></div>
+            <p class="location">📍 Lusaka</p>
+            <p class="description">General plumbing, pipe repairs, leak detection and bathroom installations.</p>
+          </div>
+          <div class="technician-bottom">
+            <div><span class="price-label">Starting from</span><strong>K150</strong></div>
+            <a href="technician-profile.html?technician=john-banda" class="btn btn-primary">View Profile</a>
+          </div>
+        </article>
+
+        <article class="card technician-card" data-name="Michael Phiri" data-category="electrician" data-rating="4.8" data-price="200">
+          <div class="technician-top">
+            <div class="avatar">MP</div>
+            <span class="availability">Available</span>
+          </div>
+          <div class="technician-info">
+            <div class="name-row"><h3>Michael Phiri</h3><span class="verified">✓</span></div>
+            <p class="trade">Electrician</p>
+            <div class="rating"><span>★</span> 4.8 <small>(37 jobs)</small></div>
+            <p class="location">📍 Lusaka</p>
+            <p class="description">Electrical wiring, lighting installations, sockets, fault finding and repairs.</p>
+          </div>
+          <div class="technician-bottom">
+            <div><span class="price-label">Starting from</span><strong>K200</strong></div>
+            <a href="technician-profile.html?technician=michael-phiri" class="btn btn-primary">View Profile</a>
+          </div>
+        </article>
+
+        <article class="card technician-card" data-name="Brian Mwansa" data-category="carpenter" data-rating="4.7" data-price="180">
+          <div class="technician-top">
+            <div class="avatar">BM</div>
+            <span class="availability">Available</span>
+          </div>
+          <div class="technician-info">
+            <div class="name-row"><h3>Brian Mwansa</h3><span class="verified">✓</span></div>
+            <p class="trade">Carpenter</p>
+            <div class="rating"><span>★</span> 4.7 <small>(29 jobs)</small></div>
+            <p class="location">📍 Lusaka</p>
+            <p class="description">Furniture repairs, custom shelves, doors, cabinets and general woodwork.</p>
+          </div>
+          <div class="technician-bottom">
+            <div><span class="price-label">Starting from</span><strong>K180</strong></div>
+            <a href="technician-profile.html?technician=brian-mwansa" class="btn btn-primary">View Profile</a>
+          </div>
+        </article>
+
+        <article class="card technician-card" data-name="Peter Chanda" data-category="painter" data-rating="4.9" data-price="160">
+          <div class="technician-top">
+            <div class="avatar">PC</div>
+            <span class="availability">Available</span>
+          </div>
+          <div class="technician-info">
+            <div class="name-row"><h3>Peter Chanda</h3><span class="verified">✓</span></div>
+            <p class="trade">Painter</p>
+            <div class="rating"><span>★</span> 4.9 <small>(51 jobs)</small></div>
+            <p class="location">📍 Lusaka</p>
+            <p class="description">Interior and exterior painting, wall preparation, colour finishing and touch-ups.</p>
+          </div>
+          <div class="technician-bottom">
+            <div><span class="price-label">Starting from</span><strong>K160</strong></div>
+            <a href="technician-profile.html?technician=peter-chanda" class="btn btn-primary">View Profile</a>
+          </div>
+        </article>
+
+        <article class="card technician-card" data-name="David Phiri" data-category="mechanic" data-rating="4.6" data-price="250">
+          <div class="technician-top">
+            <div class="avatar">DP</div>
+            <span class="availability">Available</span>
+          </div>
+          <div class="technician-info">
+            <div class="name-row"><h3>David Phiri</h3><span class="verified">✓</span></div>
+            <p class="trade">Mechanic</p>
+            <div class="rating"><span>★</span> 4.6 <small>(34 jobs)</small></div>
+            <p class="location">📍 Lusaka</p>
+            <p class="description">Vehicle diagnostics, servicing, brake repairs and general mechanical work.</p>
+          </div>
+          <div class="technician-bottom">
+            <div><span class="price-label">Starting from</span><strong>K250</strong></div>
+            <a href="technician-profile.html?technician=david-phiri" class="btn btn-primary">View Profile</a>
+          </div>
+        </article>
+
+        <article class="card technician-card" data-name="Andrew Zulu" data-category="plumber" data-rating="4.8" data-price="130">
+          <div class="technician-top">
+            <div class="avatar">AZ</div>
+            <span class="availability">Available</span>
+          </div>
+          <div class="technician-info">
+            <div class="name-row"><h3>Andrew Zulu</h3><span class="verified">✓</span></div>
+            <p class="trade">Plumber</p>
+            <div class="rating"><span>★</span> 4.8 <small>(46 jobs)</small></div>
+            <p class="location">📍 Lusaka</p>
+            <p class="description">Emergency plumbing, blocked drains, taps, toilets and water-system repairs.</p>
+          </div>
+          <div class="technician-bottom">
+            <div><span class="price-label">Starting from</span><strong>K130</strong></div>
+            <a href="technician-profile.html?technician=andrew-zulu" class="btn btn-primary">View Profile</a>
+          </div>
+        </article>
+
+      </div>
+
+      <div class="card no-results" id="noResults" hidden>
+        <div class="stack-center">
+          <h2>No technicians found</h2>
+          <p>Try another search term or choose a different trade.</p>
+        </div>
+      </div>
+
+    </div>
+  </main>
+
+  <footer class="footer">
+    <p>© 2026 QuickFix. Find the right technician for the job.</p>
+  </footer>
+
+  <style>
+    .category-list{display:flex;gap:.5rem;flex-wrap:wrap}
+    .category-btn{font:inherit;font-size:.82rem;font-weight:600;padding:.6rem .9rem;color:var(--text-muted);background:rgba(255,255,255,.04);border:1px solid var(--border);border-radius:999px;cursor:pointer;transition:.2s ease-in-out}
+    .category-btn:hover,.category-btn.active{color:#fff;background:rgba(37,99,235,.18);border-color:rgba(37,99,235,.55)}
+    .results-header{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--space-md);margin-bottom:var(--space-md)}
+    .results-header p{margin-top:.15rem;font-size:.82rem}
+    .sort-select{width:auto;min-width:170px}
+    .technician-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-lg);width:100%}
+    .technician-card{padding:var(--space-lg);transition:transform .2s ease,border-color .2s ease}
+    .technician-card:hover{transform:translateY(-3px);border-color:rgba(37,99,235,.4)}
+    .technician-top{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:var(--space-md)}
+    .avatar{width:58px;height:58px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:rgba(37,99,235,.16);border:1px solid rgba(37,99,235,.4);color:#93c5fd;font-size:1rem;font-weight:800}
+    .availability{display:inline-flex;align-items:center;gap:.35rem;padding:.3rem .6rem;border-radius:999px;font-size:.7rem;font-weight:700;color:#86efac;background:rgba(34,197,94,.1);border:1px solid rgba(34,197,94,.22)}
+    .availability:before{content:"";width:6px;height:6px;border-radius:50%;background:#4ade80}
+    .name-row{display:flex;align-items:center;gap:.4rem}
+    .verified{width:17px;height:17px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:var(--primary);color:#fff;font-size:.65rem;font-weight:800}
+    .trade{color:#60a5fa;font-size:.82rem;font-weight:600;margin-top:.1rem}
+    .rating{margin-top:.55rem;font-size:.85rem;font-weight:700;color:var(--text-main)}
+    .rating span{color:#facc15}
+    .rating small{color:var(--text-muted);font-weight:400;margin-left:.25rem}
+    .location{margin-top:.35rem;font-size:.82rem}
+    .description{margin-top:var(--space-sm);min-height:50px;font-size:.84rem}
+    .technician-bottom{display:flex;align-items:center;justify-content:space-between;gap:var(--space-md);margin-top:var(--space-lg);padding-top:var(--space-md);border-top:1px solid var(--border)}
+    .price-label{display:block;color:var(--text-muted);font-size:.7rem;margin-bottom:.1rem}
+    .technician-bottom strong{font-size:1rem}
+    .no-results{margin-top:var(--space-lg)}
+    @media(max-width:720px){.technician-grid{grid-template-columns:1fr}.results-header{align-items:stretch;flex-direction:column}.sort-select{width:100%}}
+    @media(max-width:480px){.technician-bottom{align-items:stretch;flex-direction:column}.technician-bottom .btn{width:100%}}
+  </style>
+
+  <script>
+    const searchInput=document.getElementById("search");
+    const categoryButtons=document.querySelectorAll(".category-btn");
+    const technicianGrid=document.getElementById("technicianGrid");
+    const technicianCards=Array.from(document.querySelectorAll(".technician-card"));
+    const resultCount=document.getElementById("resultCount");
+    const noResults=document.getElementById("noResults");
+    const sortBy=document.getElementById("sortBy");
+    let selectedCategory="all";
+
+    function updateTechnicians(){
+      const searchTerm=searchInput.value.toLowerCase().trim();
+      let visibleCards=technicianCards.filter(card=>{
+        const matchesCategory=selectedCategory==="all"||card.dataset.category===selectedCategory;
+        const matchesSearch=!searchTerm||card.dataset.name.toLowerCase().includes(searchTerm)||card.textContent.toLowerCase().includes(searchTerm);
+        return matchesCategory&&matchesSearch;
+      });
+
+      if(sortBy.value==="rating") visibleCards.sort((a,b)=>Number(b.dataset.rating)-Number(a.dataset.rating));
+      if(sortBy.value==="price-low") visibleCards.sort((a,b)=>Number(a.dataset.price)-Number(b.dataset.price));
+
+      technicianCards.forEach(card=>card.style.display="none");
+      visibleCards.forEach(card=>{card.style.display="flex";card.style.flexDirection="column"});
+
+      resultCount.textContent=`${visibleCards.length} technician${visibleCards.length===1?"":"s"} available`;
+      noResults.hidden=visibleCards.length!==0;
+    }
+
+    categoryButtons.forEach(button=>{
+      button.addEventListener("click",()=>{
+        categoryButtons.forEach(btn=>btn.classList.remove("active"));
+        button.classList.add("active");
+        selectedCategory=button.dataset.category;
+        updateTechnicians();
+      });
+    });
+
+    searchInput.addEventListener("input",updateTechnicians);
+    sortBy.addEventListener("change",updateTechnicians);
+    updateTechnicians();
+  </script>
+</body>
+</html>
