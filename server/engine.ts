@@ -4,7 +4,6 @@ import type {
   LatLng,
   OfferView,
   Payment,
-  PaymentMethod,
   Worker,
 } from "../shared/types";
 import type { DB } from "./store";
@@ -156,6 +155,7 @@ export function jobView(db: DB, job: Job, now: number, viewer: "customer" | "wor
       distance_km: round2(pos ? (job.status === "accepted" ? d : 0) : 0),
       eta_sec: pos && job.status === "accepted" ? Math.round((d / cfg().driveKmh) * 3600) : 0,
       initials: initials(wu.full_name),
+      has_photo: w.docs.some((d) => d.type === "profilePhoto"),
     };
   }
   if (viewer !== "customer") {
@@ -188,7 +188,11 @@ export function offerView(db: DB, job: Job, worker: Worker): OfferView | undefin
   };
 }
 
-export function payJob(db: DB, job: Job, method: PaymentMethod, provider: string | undefined, now: number): Payment {
+/**
+ * The customer pays QuickFix, not the technician. QuickFix keeps its commission and credits the rest to the
+ * technician's wallet, where it stays until they withdraw it.
+ */
+export function payJob(db: DB, job: Job, now: number): Payment {
   const total = job.final_price ?? job.quoted_price;
   const commission = round2(total * job.commission_rate_applied);
   const payout = round2(total - commission);
@@ -201,37 +205,22 @@ export function payJob(db: DB, job: Job, method: PaymentMethod, provider: string
     total_amount: total,
     commission_amount: commission,
     worker_payout_amount: payout,
-    payment_method: method,
-    provider,
+    payment_method: "platform",
     transaction_reference: `QF-${Math.floor(Math.random() * 9e8 + 1e8)}`,
     paid_at: now,
   };
   db.payments[id] = payment;
-  if (method === "mobile_money") {
-    worker.wallet_balance = round2(worker.wallet_balance + payout);
-    db.walletTx.push({
-      id: `tx_${id}`,
-      worker_id: worker.user_id,
-      type: "earning",
-      amount: payout,
-      balance_after: worker.wallet_balance,
-      job_id: job.id,
-      description: `Job payment K${total.toFixed(2)} less ${(job.commission_rate_applied * 100).toFixed(0)}% commission`,
-      created_at: now,
-    });
-  } else {
-    worker.wallet_balance = round2(worker.wallet_balance - commission);
-    db.walletTx.push({
-      id: `tx_${id}`,
-      worker_id: worker.user_id,
-      type: "commission_debit",
-      amount: -commission,
-      balance_after: worker.wallet_balance,
-      job_id: job.id,
-      description: `Cash job K${total.toFixed(2)} - ${(job.commission_rate_applied * 100).toFixed(0)}% commission owed`,
-      created_at: now,
-    });
-  }
+  worker.wallet_balance = round2(worker.wallet_balance + payout);
+  db.walletTx.push({
+    id: `tx_${id}`,
+    worker_id: worker.user_id,
+    type: "earning",
+    amount: payout,
+    balance_after: worker.wallet_balance,
+    job_id: job.id,
+    description: `Job payment K${total.toFixed(2)} less ${(job.commission_rate_applied * 100).toFixed(0)}% commission`,
+    created_at: now,
+  });
   job.status = "paid";
   job.payment_id = id;
   return payment;

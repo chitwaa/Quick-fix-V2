@@ -369,3 +369,18 @@ button, a, label, .skill, .pill { touch-action: manipulation; }
 @keyframes splashIn { from { opacity: 0; transform: scale(0.86) translateY(6px); } to { opacity: 1; transform: none; } }
 @keyframes splashOut { to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .splash, .splash .logo-mark, .splash b { animation-duration: 1ms; } .splash { animation-delay: 700ms; } }
+
+/* ---- Profile photos ---- */
+.avatar-lg { background-size: cover; background-position: center; }
+.avatar-lg.has-img, .avatar-btn.has-img { color: transparent; }
+.avatar-btn { background-size: cover; background-position: center; }
+.photo-edit { position: relative; flex: none; cursor: pointer; }
+.photo-edit .avatar-lg { width: 64px; height: 64px; font-size: 1.2rem; }
+.photo-edit i { position: absolute; right: -2px; bottom: -2px; width: 24px; height: 24px; border-radius: 50%; background: var(--ink); color: #fff; display: flex; align-items: center; justify-content: center; font-style: normal; font-size: 0.8rem; border: 2px solid var(--surface); }
+
+/* ---- Withdraw ---- */
+.wd-card { width: min(92vw, 400px); background: var(--surface); border-radius: 22px; padding: 22px 20px calc(20px + env(safe-area-inset-bottom)); text-align: left; }
+.wd-card h2 { margin-bottom: 4px; }
+.wd-card .field { margin-top: 14px; }
+.wd-card .providers { margin-top: 12px; }
+.wd-card .btn { width: 100%; margin-top: 16px; }

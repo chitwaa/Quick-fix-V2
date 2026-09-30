@@ -91,6 +91,26 @@
                 <input class="form-input" type="text" id="city" required>
               </div>
             </div>
+            <h3 style="margin-top:var(--space-md)">Next of kin</h3>
+            <p class="small" style="margin-top:-6px">Someone we can contact to help verify you. They must have a different phone number from yours.</p>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="kinName">Full name</label>
+                <input class="form-input" type="text" id="kinName" autocomplete="off" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="kinRel">Relationship</label>
+                <select class="form-select" id="kinRel" required>
+                  <option value="">Select</option>
+                  <option>Spouse</option><option>Parent</option><option>Sibling</option>
+                  <option>Child</option><option>Relative</option><option>Friend</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="kinPhone">Phone number</label>
+              <input class="form-input" type="tel" id="kinPhone" inputmode="tel" placeholder="097 123 4567" required>
+            </div>
           </div>
           <div class="step-actions">
             <span></span>

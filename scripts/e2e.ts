@@ -107,24 +107,69 @@ export const done = (async () => {
   assert.equal((await call("POST", `/api/worker/jobs/${job.id}/complete`, {}, welder.token)).job.status, "completed");
 
   // ---- pay by mobile money: 15% commission, the rest sits in the welder's wallet
-  const paid = (await call("POST", `/api/jobs/${job.id}/pay`, { method: "mobile_money", provider: "MTN MoMo" }, custTok)).job;
+  const paid = (await call("POST", `/api/jobs/${job.id}/pay`, {}, custTok)).job;
+  assert.equal(paid.payment.payment_method, "platform", "customers pay QuickFix, there is no cash / mobile-money choice");
   assert.equal(paid.payment.commission_amount, 33);
   assert.equal(paid.payment.worker_payout_amount, 187);
   assert.equal((await call("GET", "/api/worker/wallet", undefined, welder.token)).balance, 187);
   assert.equal((await call("POST", `/api/jobs/${job.id}/rate`, { rating: 5 }, custTok)).http, 200);
 
-  // ---- second job paid in cash: commission is debited from the wallet
+  // ---- second job: also paid through the platform, the technician's share accumulates in the wallet
   await call("POST", "/api/worker/location", NEAR, welder.token);
   const j2 = (await call("POST", "/api/jobs", { skill_id: "welder", description: "Burglar bars", location: LUSAKA }, custTok)).job;
   await call("POST", `/api/worker/jobs/${j2.id}/accept`, { location: NEAR }, welder.token);
   await call("POST", `/api/worker/jobs/${j2.id}/start`, {}, welder.token);
   await call("POST", `/api/worker/jobs/${j2.id}/complete`, {}, welder.token);
-  await call("POST", `/api/jobs/${j2.id}/pay`, { method: "cash" }, custTok);
-  assert.equal((await call("GET", "/api/worker/wallet", undefined, welder.token)).balance, 154);
+  await call("POST", `/api/jobs/${j2.id}/pay`, {}, custTok);
+  assert.equal((await call("GET", "/api/worker/wallet", undefined, welder.token)).balance, 374);
+
+  // ---- simulated withdrawal
+  const wd = { amount: 100, provider: "MTN MoMo", phone: "0977123456" };
+  assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, amount: 5 }, welder.token)).http, 400, "below minimum");
+  assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, amount: 400 }, welder.token)).http, 400, "more than the balance");
+  assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, provider: "Cash" }, welder.token)).http, 400, "unknown provider");
+  assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, phone: "12" }, welder.token)).http, 400, "bad number");
+  assert.equal((await call("POST", "/api/worker/withdraw", wd, custTok)).http, 403, "customers cannot withdraw");
+  const out = await call("POST", "/api/worker/withdraw", wd, welder.token);
+  assert.equal(out.http, 200, JSON.stringify(out));
+  assert.equal(out.balance, 274);
+  assert.equal(out.total_withdrawn, 100);
+  assert.match(out.reference, /^WD-/);
+  assert.equal(out.transactions[0].type, "withdrawal");
+  assert.equal(out.transactions[0].amount, -100);
+  assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, amount: 274.01 }, welder.token)).http, 400, "cannot overdraw");
+  assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, amount: 274 }, welder.token)).balance, 0, "can empty the wallet");
+
+  // ---- new technician: next of kin is required, and the uploaded profile photo is what customers see
+  const tech = await register("0966333222", "worker", "New Plumber");
+  const img = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+  const docs = { nrcFront: { dataUrl: img }, nrcBack: { dataUrl: img }, certificate: { dataUrl: img }, proofOfAddress: { dataUrl: img }, profilePhoto: { dataUrl: "data:image/jpeg;base64,PROFILEPIC" } };
+  const form = { full_name: "New Plumber", national_id_number: "123456/10/1", skill_ids: ["plumber"], years_experience: 5, docs };
+  assert.equal((await call("POST", "/api/worker/apply", form, tech.token)).http, 400, "next of kin missing");
+  const kin = { name: "Mary Banda", relationship: "Sister", phone: "0955 111 222" };
+  assert.equal((await call("POST", "/api/worker/apply", { ...form, next_of_kin: { ...kin, phone: "0966333222" } }, tech.token)).http, 400, "kin cannot share the technician's number");
+  assert.equal((await call("POST", "/api/worker/apply", { ...form, next_of_kin: { ...kin, phone: "abc" } }, tech.token)).http, 400, "kin number must be valid");
+  assert.equal((await call("POST", "/api/worker/apply", { ...form, next_of_kin: kin }, tech.token)).http, 200);
+  const app = (await call("GET", "/api/admin/overview", undefined, admin.token)).applications.find((a: any) => a.name === "New Plumber");
+  assert.deepEqual(app.next_of_kin, { name: "Mary Banda", relationship: "Sister", phone: "+260955111222" }, "admin sees the next of kin");
+  await call("POST", `/api/admin/workers/${tech.user.id}/review`, { approve: true }, admin.token);
+  await call("POST", "/api/worker/availability", { online: true, location: NEAR }, tech.token);
+  const j3 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Leaking tap", location: LUSAKA }, custTok)).job;
+  await call("POST", `/api/worker/jobs/${j3.id}/accept`, { location: NEAR }, tech.token);
+  const seen = (await call("GET", `/api/jobs/${j3.id}`, undefined, custTok)).job;
+  assert.equal(seen.worker.has_photo, true);
+  assert.equal((await call("GET", `/api/workers/${tech.user.id}/photo`, undefined, custTok)).data_url, "data:image/jpeg;base64,PROFILEPIC", "customer sees the uploaded photo");
+  assert.equal((await call("GET", `/api/workers/${tech.user.id}/photo`, undefined, tech.token)).http, 200, "the technician sees their own");
+  assert.equal((await call("GET", `/api/workers/${tech.user.id}/photo`, undefined, cust.token)).http, 404, "unrelated customers do not");
+  assert.equal((await call("POST", "/api/worker/photo", { dataUrl: "data:text/html;base64,AAAA" }, tech.token)).http, 400);
+  assert.equal((await call("POST", "/api/worker/photo", { dataUrl: "data:image/png;base64,NEWPIC" }, tech.token)).http, 200);
+  assert.equal((await call("GET", `/api/workers/${tech.user.id}/photo`, undefined, custTok)).data_url, "data:image/png;base64,NEWPIC", "a new photo replaces the old one");
+  await call("POST", `/api/jobs/${j3.id}/cancel`, {}, custTok);
 
   const ov = await call("GET", "/api/admin/overview", undefined, admin.token);
   assert.equal(ov.stats.commission_earned, 66);
   assert.equal(ov.stats.jobs_paid, 2);
+  assert.equal(ov.stats.withdrawn, 374);
   console.log("All checks passed. Commission earned:", ov.stats.commission_earned);
 })().catch((e) => {
   console.error("FAIL", e);

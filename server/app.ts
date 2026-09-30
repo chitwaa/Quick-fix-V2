@@ -3,7 +3,6 @@ import type {
   ChatMessage,
   Job,
   LatLng,
-  PaymentMethod,
   Role,
   User,
   WalletSummary,
@@ -125,6 +124,7 @@ function walletSummary(db: DB, w: Worker): WalletSummary {
     total_earned: round2(pays.reduce((s, p) => s + p.worker_payout_amount, 0)),
     total_commission: round2(pays.reduce((s, p) => s + p.commission_amount, 0)),
     jobs_paid: pays.length,
+    total_withdrawn: round2(-db.walletTx.filter((t) => t.worker_id === w.user_id && t.type === "withdrawal").reduce((s, t) => s + t.amount, 0)),
     transactions: db.walletTx
       .filter((t) => t.worker_id === w.user_id)
       .sort((a, b) => b.created_at - a.created_at)
@@ -348,9 +348,7 @@ route("POST", "/api/jobs/:id/pay", (c) => {
   if (job.customer_id !== u.id) throw new HttpError(404, "Job not found");
   if (advanceAll(c.db, c.now)) c.dirty = true;
   if (job.status !== "completed") throw bad("This job is not ready for payment");
-  const method: PaymentMethod = c.body?.method === "cash" ? "cash" : "mobile_money";
-  const provider = method === "mobile_money" ? str(c.body?.provider, 20) || "MTN MoMo" : undefined;
-  payJob(c.db, job, method, provider, c.now);
+  payJob(c.db, job, c.now);
   c.dirty = true;
   return { job: jobView(c.db, job, c.now, "customer") };
 });
@@ -421,6 +419,12 @@ route("POST", "/api/worker/apply", async (c) => {
   if (name.length < 2) throw bad("Full name is required");
   if (!nrc) throw bad("NRC number is required");
   if (!skillIds.length) throw bad("Select at least one trade");
+  const kinPhone = normalizePhone(b.next_of_kin?.phone);
+  const kinName = str(b.next_of_kin?.name, 60);
+  const kinRel = str(b.next_of_kin?.relationship, 30);
+  if (kinName.length < 2 || !kinRel) throw bad("Next of kin: enter their full name and relationship");
+  if (!kinPhone) throw bad("Next of kin: enter a valid Zambian mobile number");
+  if (kinPhone === u.phone) throw bad("Next of kin must have a different phone number from yours");
   const docsIn: Record<string, { name?: string; dataUrl?: string }[] | { name?: string; dataUrl?: string }> = b.docs || {};
   const docs: WorkerDoc[] = [];
   for (const def of REQUIRED_DOCS) {
@@ -454,6 +458,7 @@ route("POST", "/api/worker/apply", async (c) => {
     total_ratings: 0,
     total_jobs_completed: 0,
     docs,
+    next_of_kin: { name: kinName, relationship: kinRel, phone: kinPhone },
   };
   c.dirty = true;
   return { ok: true, verification_status: "pending" };
@@ -577,6 +582,68 @@ route("GET", "/api/worker/wallet", (c) => {
   return walletSummary(c.db, w);
 });
 
+const PROVIDERS = ["MTN MoMo", "Airtel Money", "Zamtel Kwacha"];
+const MIN_WITHDRAWAL = 10;
+
+/** Simulated payout: the wallet is debited immediately; no real money moves yet. */
+route("POST", "/api/worker/withdraw", (c) => {
+  const w = needWorker(c);
+  const amount = round2(Number(c.body?.amount));
+  const provider = PROVIDERS.includes(c.body?.provider) ? (c.body.provider as string) : undefined;
+  const to = normalizePhone(c.body?.phone);
+  if (!provider) throw bad("Choose where to send the money");
+  if (!to) throw bad("Enter a valid mobile money number");
+  if (!Number.isFinite(amount) || amount < MIN_WITHDRAWAL) throw bad(`The minimum withdrawal is K${MIN_WITHDRAWAL}`);
+  if (amount > w.wallet_balance) throw bad("That is more than your wallet balance");
+  w.wallet_balance = round2(w.wallet_balance - amount);
+  const reference = `WD-${Math.floor(Math.random() * 9e8 + 1e8)}`;
+  c.db.walletTx.push({
+    id: uid("tx"),
+    worker_id: w.user_id,
+    type: "withdrawal",
+    amount: -amount,
+    balance_after: w.wallet_balance,
+    job_id: "",
+    description: `Withdrawal to ${provider} ${to} (${reference}, simulated)`,
+    created_at: c.now,
+  });
+  c.dirty = true;
+  return { ok: true, reference, ...walletSummary(c.db, w) };
+});
+
+/* profile photo: the picture uploaded at registration is what customers see */
+
+async function photoOf(c: Ctx, workerId: string): Promise<string | null> {
+  const w = c.db.workers[workerId];
+  const doc = w && [...w.docs].reverse().find((d) => d.type === "profilePhoto");
+  return doc ? getDoc(doc.id) : null;
+}
+
+route("GET", "/api/workers/:id/photo", async (c) => {
+  const u = needUser(c);
+  const id = c.params.id;
+  const related =
+    u.role === "admin" ||
+    u.id === id ||
+    Object.values(c.db.jobs).some((j) => j.customer_id === u.id && (j.worker_id === id || j.offer?.worker_id === id));
+  if (!related) throw new HttpError(404, "Photo not found");
+  const data = await photoOf(c, id);
+  if (!data) throw new HttpError(404, "No photo");
+  return { data_url: data };
+});
+
+route("POST", "/api/worker/photo", async (c) => {
+  const w = needWorker(c);
+  const dataUrl = c.body?.dataUrl;
+  if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/") || dataUrl.length > 950_000) throw bad("Choose a photo under 700 KB");
+  const id = uid("doc");
+  await putDoc(id, dataUrl);
+  w.docs = w.docs.filter((d) => d.type !== "profilePhoto");
+  w.docs.push({ id, type: "profilePhoto", label: "Profile Photo", review_status: w.verification_status === "verified" ? "approved" : "pending", submitted_at: c.now });
+  c.dirty = true;
+  return { ok: true };
+});
+
 route("GET", "/api/worker/history", (c) => {
   const w = needWorker(c);
   const jobs = Object.values(c.db.jobs)
@@ -607,6 +674,7 @@ route("GET", "/api/admin/overview", (c) => {
       nrc: w.national_id_number,
       bio: w.bio,
       years_experience: w.years_experience,
+      next_of_kin: w.next_of_kin,
       docs: w.docs.map(({ id, type, label, review_status }) => ({ id, type, label, review_status })),
     }));
   return {
@@ -616,6 +684,7 @@ route("GET", "/api/admin/overview", (c) => {
       commission_earned: round2(pays.reduce((s, p) => s + p.commission_amount, 0)),
       worker_payouts: round2(pays.reduce((s, p) => s + p.worker_payout_amount, 0)),
       wallet_liability: round2(Object.values(c.db.workers).reduce((s, w) => s + Math.max(0, w.wallet_balance), 0)),
+      withdrawn: round2(-c.db.walletTx.filter((t) => t.type === "withdrawal").reduce((s, t) => s + t.amount, 0)),
       jobs_paid: pays.length,
       jobs_active: Object.values(c.db.jobs).filter((j) => isOpen(j.status)).length,
       customers: Object.values(c.db.users).filter((u) => u.role === "customer").length,

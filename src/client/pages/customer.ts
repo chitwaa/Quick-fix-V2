@@ -159,7 +159,7 @@ function renderJob() {
 function techCard(j: JobView) {
   const w = j.worker!;
   return `<div class="tech">
-      <div class="avatar-lg">${esc(w.initials)}</div>
+      <div class="avatar-lg"${w.has_photo ? ` data-photo="${esc(w.id)}"` : ""}>${esc(w.initials)}</div>
       <div class="grow"><div class="strong">${esc(w.name)}</div>
         <div class="small muted">${w.rating ? `${w.rating.toFixed(1)} ★ · ` : ""}${esc(j.skill.name)}</div></div>
       <div class="tech-actions">${chatButton()}<a class="icon-btn" href="tel:${esc(w.phone)}" aria-label="Call technician">${icon("phone")}</a></div>
@@ -259,52 +259,25 @@ function updateLive(j: JobView) {
 
 /* payment + rating */
 
-let payMethod: "mobile_money" | "cash" = "mobile_money";
-let provider = "MTN MoMo";
-
 function renderPayment(j: JobView) {
   const total = j.final_price ?? j.quoted_price;
   render(`
     <div class="center">${badge("check", "green")}<h2>Job complete</h2>
     <p class="sub">${esc(j.worker?.name || "Your technician")} finished the ${esc(j.skill.name.toLowerCase())} job.</p></div>
-    <div class="box row between mb-s"><span class="muted">Total to pay</span><span class="price-tag">${money(total)}</span></div>
-    <label class="pay-opt sel" id="optMomo"><input type="radio" name="pm" value="mobile_money" checked>
-      <div class="grow"><div class="strong">Mobile money</div><div class="small muted">Approve the prompt on your phone</div></div>${icon("smartphone")}</label>
-    <div class="providers" id="providers">${["MTN MoMo", "Airtel Money", "Zamtel Kwacha"]
-      .map((p) => `<button type="button" class="${p === provider ? "on" : ""}" data-p="${p}">${p}</button>`)
-      .join("")}</div>
-    <label class="pay-opt" id="optCash"><input type="radio" name="pm" value="cash">
-      <div class="grow"><div class="strong">Cash</div><div class="small muted">Pay ${esc(j.worker?.name.split(" ")[0] || "the technician")} directly</div></div>${icon("banknote")}</label>
-    <button class="btn btn-primary btn-lg mt" id="pay">Pay ${money(total)}</button>`);
-  const setMethod = (m: typeof payMethod) => {
-    payMethod = m;
-    $("#optMomo").classList.toggle("sel", m === "mobile_money");
-    $("#optCash").classList.toggle("sel", m === "cash");
-    $("#providers").style.display = m === "mobile_money" ? "flex" : "none";
-  };
-  sheet.querySelectorAll<HTMLInputElement>("input[name=pm]").forEach((i) => i.addEventListener("change", () => setMethod(i.value as typeof payMethod)));
-  sheet.querySelectorAll<HTMLButtonElement>("#providers button").forEach((b) =>
-    b.addEventListener("click", () => {
-      provider = b.dataset.p!;
-      sheet.querySelectorAll("#providers button").forEach((x) => x.classList.toggle("on", x === b));
-    }),
-  );
-  setMethod("mobile_money");
-  $("#pay").addEventListener("click", () => void pay(j, total));
+    <div class="box row between"><span class="muted">Total to pay</span><span class="price-tag">${money(total)}</span></div>
+    <p class="small faint center" style="margin:12px 0">You pay QuickFix, and we pay your technician.</p>
+    <button class="btn btn-primary btn-lg" id="pay">Pay ${money(total)}</button>`);
+  $("#pay").addEventListener("click", () => void pay(j));
 }
 
-async function pay(j: JobView, total: number) {
+async function pay(j: JobView) {
   const overlay = document.createElement("div");
   overlay.className = "overlay center-modal";
-  overlay.innerHTML =
-    payMethod === "mobile_money"
-      ? `<div class="modal-card"><div class="spinner"></div><h2>Check your phone</h2>
-         <p class="sub" style="margin-top:4px">A ${esc(provider)} prompt for ${money(total)} was sent to ${esc(user.phone)}. Enter your PIN to approve.</p></div>`
-      : `<div class="modal-card"><div class="spinner"></div><h2>Recording payment</h2></div>`;
+  overlay.innerHTML = `<div class="modal-card"><div class="spinner"></div><h2>Processing payment</h2></div>`;
   document.body.appendChild(overlay);
   try {
-    if (payMethod === "mobile_money") await new Promise((r) => setTimeout(r, 2800));
-    const r = await api<{ job: JobView }>("POST", `/jobs/${j.id}/pay`, { method: payMethod, provider });
+    await new Promise((r) => setTimeout(r, 1600));
+    const r = await api<{ job: JobView }>("POST", `/jobs/${j.id}/pay`, {});
     job = r.job;
     renderKey = "";
     renderJob();
@@ -325,7 +298,7 @@ function renderRate(j: JobView) {
   let rating = 5;
   const p = j.payment;
   render(`<div class="center">${badge("check", "green")}<h2>Payment received</h2>
-    <p class="sub">${money(p?.total_amount ?? j.quoted_price)} · ${p?.payment_method === "cash" ? "Cash" : esc(p?.provider || "Mobile money")} · Ref ${esc(p?.transaction_reference || "")}</p></div>
+    <p class="sub">${money(p?.total_amount ?? j.quoted_price)} · Paid through QuickFix · Ref ${esc(p?.transaction_reference || "")}</p></div>
     <div class="box center"><div class="strong">How was ${esc(j.worker?.name || "your technician")}?</div>
       <div class="stars-input" id="stars">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-n="${n}" class="on" aria-label="${n} stars">${icon("star")}</button>`).join("")}</div>
       <div class="field" style="margin:0"><input id="review" placeholder="Leave a comment (optional)" maxlength="200"></div></div>

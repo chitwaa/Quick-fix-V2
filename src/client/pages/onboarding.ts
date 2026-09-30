@@ -147,6 +147,10 @@ function validate(n: number): boolean {
       return false;
     }
   }
+  if (n === 1 && val("kinPhone").replace(/\D/g, "").slice(-9) === user.phone.replace(/\D/g, "").slice(-9)) {
+    toast("Next of kin must have a different phone number from yours", "error");
+    return false;
+  }
   if (n === 2 && selectedSkills.size === 0) {
     toast("Pick at least one trade", "error");
     return false;
@@ -179,6 +183,8 @@ function buildReview() {
     ["Address", val("address")],
     ["Province", val("province")],
     ["City / Town", val("city")],
+    ["Next of kin", `${val("kinName")} (${val("kinRel")})`],
+    ["Next of kin phone", val("kinPhone")],
   ].map(cell).join("");
   $("#reviewProfessional").innerHTML = [
     ["Trades", tradeNames()],
@@ -218,6 +224,7 @@ $("#regForm").addEventListener("submit", async (e) => {
       address: val("address"),
       province: val("province"),
       city: val("city"),
+      next_of_kin: { name: val("kinName"), relationship: val("kinRel"), phone: val("kinPhone") },
       skill_ids: [...selectedSkills],
       years_experience: Number(val("experience")),
       service_areas: val("serviceAreas"),

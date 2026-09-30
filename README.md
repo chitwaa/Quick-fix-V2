@@ -7,17 +7,21 @@ On-demand skilled workers, Yango-style. Customers request a plumber, electrician
 | Flow | Where |
 | --- | --- |
 | Logo splash, then sign in as Customer or Technician with phone number + demo code | `public/index.html`, `public/login.html` |
-| Customer: pick service, drag pin, request, live tracking, chat, call, pay (mobile money / cash), rate | `public/customer.html` |
+| Customer: pick service, drag pin, request, live tracking, chat, call, pay through QuickFix, rate | `public/customer.html` |
 | Technician: register + upload documents, verification, go online, job offers, drive to customer, chat, wallet | `public/onboarding.html`, `public/worker.html` |
 | Admin: commission earned, money held in wallets, approve/reject technicians, view documents, change commission % | `public/admin.html` |
 | API (TypeScript serverless function) | `api/index.ts` -> `server/` |
 | Frontend logic (TypeScript, bundled by esbuild) | `src/client/` |
 
 ### How the money works
-- Customer pays the job price. The commission (default **15%**, editable in the admin dashboard) is split off at payment time and recorded on the payment (`commission_amount`, `worker_payout_amount`).
-- **Mobile money:** the technician's share is credited to their wallet. It stays there ("withdraw" is a disabled coming-soon button).
-- **Cash:** the technician collected the cash, so the commission is debited from their wallet (it can go negative = commission owed).
-- Admin dashboard shows total commission earned, gross job value, and the liability held in technician wallets.
+- **Customers pay QuickFix, never the technician.** There is no cash or mobile-money choice: one Pay button, and the money sits with the platform (payment is simulated for now).
+- The commission (default **15%**, editable in the admin dashboard) is split off at payment time and recorded on the payment (`commission_amount`, `worker_payout_amount`). QuickFix always keeps its cut because the technician never handles the customer's money.
+- The technician's share is credited to their in-app wallet and stays there until they **withdraw** it (Earnings tab, minimum K10, to MTN MoMo / Airtel Money / Zamtel Kwacha). Withdrawals are **simulated**: the wallet is debited and logged, but no real money moves.
+- Admin dashboard shows total commission earned, gross job value, money held for technicians and money withdrawn.
+
+### Technician verification
+- Registration collects NRC, certificates, proof of address, a **profile photo** and **next of kin** (name, relationship and a phone number different from the technician's). Admins see the next of kin next to each application.
+- The profile photo uploaded at registration is the picture customers see on the technician card when a job is accepted, and the technician's own avatar. Technicians can change it from the Profile tab.
 
 ### How matching works
 1. Customer requests a service, and the server finds verified technicians who are online, have that skill, sent a location in the last 90 s and are within 25 km.
@@ -76,7 +80,7 @@ To try everything locally, run with `ADMIN_EMAIL=you@example.com ADMIN_PASSWORD=
 - **No websockets on Vercel functions**, so live tracking uses 2-3 s polling. This is plenty for a demo. Supabase's free tier has no per-request cap, but free projects pause after a week of inactivity (resume from the dashboard). If you use Upstash instead, its free tier is a few hundred thousand commands per month and each poll costs 1-2.
 - All app state is one JSON document in a single Supabase row (or Redis key), written with optimistic concurrency (compare-and-set + automatic retry), so concurrent requests can't overwrite each other. That is fine for a prototype. For a real launch, move to Postgres (your MySQL/ERD design in `Schema_ERD.mwb` maps onto it: `users`, `worker_profiles`, `job_requests`, `payments`, `wallet_transactions`, ...).
 - **Phone numbers are not really verified.** Everyone uses the same demo code, so anyone who knows a number can sign in to it. Before a wide launch, generate a random code per request and send it by SMS (Twilio / Africa's Talking), then check it in `POST /api/auth/register` and `POST /api/auth/login`.
-- **Real money is not moved.** Mobile-money payment is a simulated prompt; wire in MTN MoMo / Airtel Money / Lenco etc. at `POST /api/jobs/:id/pay`.
+- **Real money is not moved.** Payment and withdrawal are both simulated. Wire in MTN MoMo / Airtel Money / Lenco etc. for collection at `POST /api/jobs/:id/pay` and for payouts at `POST /api/worker/withdraw`.
 - Map tiles come from OpenStreetMap's public tile server (desaturated with a CSS filter so the UI stands out). Fine for a project, but use a tile provider with an API key if traffic grows.
 - Verification documents are downscaled in the browser and stored as data URLs in separate `doc:<id>` rows. Use object storage (e.g. Vercel Blob/S3) for production.
 - Only an admin can view uploaded documents.

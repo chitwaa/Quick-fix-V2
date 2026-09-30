@@ -1,5 +1,5 @@
 import type { JobView, LatLng, OfferView, WalletSummary, Worker } from "../../../shared/types";
-import { $, api, beep, esc, fmtDist, fmtEta, getPosition, haversineKm, icon, logout, money, poll, requireRole, setSheet, toast } from "../lib";
+import { $, api, beep, esc, fmtDist, fmtEta, forgetPhoto, getPosition, haversineKm, hydratePhotos, icon, logout, money, photoToDataUrl, poll, requireRole, setSheet, toast } from "../lib";
 import { centerOn, fit, GlideMarker, keepInView, makeMap, routeLine } from "../map";
 import { chatButton, chatReset, chatSync } from "../chat";
 import { fetchRoute, NavSession, speakDistance, type NavState } from "../nav";
@@ -205,6 +205,10 @@ function paintTop() {
     walletPill.innerHTML = walletHtml;
   }
   walletPill.style.color = w && w.wallet_balance < 0 ? "var(--red)" : "";
+  if (w?.docs.some((d) => d.type === "profilePhoto") && !menuBtn.dataset.photo) {
+    menuBtn.dataset.photo = user.id;
+    hydratePhotos(menuBtn.parentElement as HTMLElement);
+  }
 }
 
 toggle.addEventListener("change", async () => {
@@ -332,20 +336,20 @@ async function viewEarnings() {
     if (renderKey !== `tab:earnings:${state.worker?.is_available}`) return;
     render(`${tabs()}
       <div class="center"><div class="label">Wallet balance</div>
-        <div class="balance ${wl.balance < 0 ? "neg" : ""}" style="margin-top:6px">${money(wl.balance)}</div>
-        <p class="small muted" style="margin:6px 0 14px">${wl.balance < 0 ? "Commission owed on cash jobs. It's deducted from your next earnings." : "Held safely in your QuickFix wallet."}</p>
-        <button class="btn btn-secondary" disabled>Withdraw to mobile money. Coming soon</button></div>
+        <div class="balance" style="margin-top:6px">${money(wl.balance)}</div>
+        <p class="small muted" style="margin:6px 0 14px">Held by QuickFix until you withdraw it.</p>
+        <button class="btn btn-primary btn-lg" id="withdraw" ${wl.balance < 10 ? "disabled" : ""}>Withdraw</button></div>
       <div class="stats">
         <div class="stat"><b>${money(wl.total_earned)}</b><span>Total earned</span></div>
-        <div class="stat"><b>${money(wl.total_commission)}</b><span>Commission paid</span></div>
-        <div class="stat"><b>${wl.jobs_paid}</b><span>Paid jobs</span></div>
+        <div class="stat"><b>${money(wl.total_commission)}</b><span>Commission</span></div>
+        <div class="stat"><b>${money(wl.total_withdrawn)}</b><span>Withdrawn</span></div>
       </div>
       <div class="label" style="margin-bottom:2px">Transactions</div>
       ${
         wl.transactions.length
           ? wl.transactions
               .map(
-                (t) => `<div class="tx"><div class="grow"><div class="strong">${t.type === "earning" ? "Job earning" : "Commission on cash job"}</div>
+                (t) => `<div class="tx"><div class="grow"><div class="strong">${t.type === "earning" ? "Job earning" : "Withdrawal"}</div>
                 <div class="small faint">${esc(t.description)}<br>${new Date(t.created_at).toLocaleString()}</div></div>
                 <div style="text-align:right"><div class="amt ${t.amount >= 0 ? "pos" : "neg"}">${t.amount >= 0 ? "+" : "-"}${money(Math.abs(t.amount))}</div>
                 <div class="small faint num">Bal ${money(t.balance_after)}</div></div></div>`,
@@ -354,16 +358,67 @@ async function viewEarnings() {
           : `<p class="small faint center mt">No transactions yet. Complete your first job.</p>`
       }`);
     bindTabs();
+    document.getElementById("withdraw")?.addEventListener("click", () => openWithdraw(wl.balance));
   } catch (e) {
     toast((e as Error).message, "error");
   }
 }
 
+/** Simulated payout to mobile money: the wallet is debited, no real money moves yet. */
+function openWithdraw(balance: number) {
+  let provider = "MTN MoMo";
+  const ov = document.createElement("div");
+  ov.className = "overlay center-modal";
+  ov.innerHTML = `<form class="wd-card">
+    <h2>Withdraw</h2>
+    <p class="small muted">Available <b class="num">${money(balance)}</b>. Minimum K10.</p>
+    <div class="field"><label for="wdAmount">Amount (K)</label><input id="wdAmount" type="number" inputmode="decimal" min="10" max="${balance}" step="0.01" value="${balance}" required></div>
+    <div class="providers" id="wdProviders">${["MTN MoMo", "Airtel Money", "Zamtel Kwacha"]
+      .map((p) => `<button type="button" class="${p === provider ? "on" : ""}" data-p="${p}">${p}</button>`)
+      .join("")}</div>
+    <div class="field"><label for="wdPhone">Mobile money number</label><input id="wdPhone" type="tel" inputmode="tel" value="${esc(user.phone)}" required></div>
+    <button class="btn btn-primary btn-lg" id="wdGo" type="submit">Withdraw</button>
+    <button class="link-btn block" id="wdCancel" type="button" style="margin-top:10px">Cancel</button></form>`;
+  document.body.appendChild(ov);
+  ov.addEventListener("click", (e) => e.target === ov && ov.remove());
+  ov.querySelector("#wdCancel")!.addEventListener("click", () => ov.remove());
+  ov.querySelectorAll<HTMLButtonElement>("#wdProviders button").forEach((b) =>
+    b.addEventListener("click", () => {
+      provider = b.dataset.p!;
+      ov.querySelectorAll("#wdProviders button").forEach((x) => x.classList.toggle("on", x === b));
+    }),
+  );
+  ov.querySelector("form")!.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = ov.querySelector<HTMLButtonElement>("#wdGo")!;
+    btn.disabled = true;
+    btn.textContent = "Sending";
+    try {
+      const amount = Number($<HTMLInputElement>("#wdAmount", ov).value);
+      const phone = $<HTMLInputElement>("#wdPhone", ov).value;
+      await new Promise((r) => setTimeout(r, 1200));
+      const r = await api<{ reference: string }>("POST", "/worker/withdraw", { amount, provider, phone });
+      ov.remove();
+      toast(`${money(amount)} sent to ${provider} (${r.reference}, simulated)`, "success");
+      await refresh();
+      renderKey = "";
+      paintView();
+    } catch (ex) {
+      toast((ex as Error).message, "error");
+      btn.disabled = false;
+      btn.textContent = "Withdraw";
+    }
+  });
+}
+
 function viewProfile(w: ClientWorker) {
+  const hasPhoto = w.docs.some((d) => d.type === "profilePhoto");
   render(`${tabs()}
-    <div class="row"><div class="avatar-lg">${esc((user.full_name || "?").slice(0, 2).toUpperCase())}</div>
+    <div class="row"><label class="photo-edit" for="photoIn" title="Change profile photo"><div class="avatar-lg"${hasPhoto ? ` data-photo="${esc(user.id)}"` : ""}>${esc((user.full_name || "?").slice(0, 2).toUpperCase())}</div><i>+</i></label>
+      <input id="photoIn" type="file" accept="image/*" hidden>
       <div class="grow"><h2>${esc(state.user.full_name)}</h2><div class="small muted">${esc(state.user.phone)}</div></div>
       <span class="chip green">${icon("check")} Verified</span></div>
+    <p class="small faint" style="margin-top:6px">This photo is what customers see when you accept a job. Tap it to change.</p>
     <div class="stats">
       <div class="stat"><b>${w.average_rating ? w.average_rating.toFixed(1) : "-"}</b><span>Rating</span></div>
       <div class="stat"><b>${w.total_jobs_completed}</b><span>Jobs done</span></div>
@@ -374,6 +429,24 @@ function viewProfile(w: ClientWorker) {
     <button class="btn btn-secondary mt" id="out">${icon("log-out")} Sign out</button>`);
   bindTabs();
   $("#out").addEventListener("click", () => logout());
+  $<HTMLInputElement>("#photoIn").addEventListener("change", async (e) => {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    try {
+      await api("POST", "/worker/photo", { dataUrl: await photoToDataUrl(file) });
+      forgetPhoto(user.id);
+      menuBtn.dataset.photo = "";
+      menuBtn.dataset.done = "";
+      toast("Profile photo updated", "success");
+      await refresh();
+      renderKey = "";
+      paintView();
+    } catch (ex) {
+      toast((ex as Error).message, "error");
+    }
+  });
 }
 
 /* active job */
@@ -475,19 +548,17 @@ async function viewReceipt() {
     const { job } = await api<{ job: JobView }>("GET", `/jobs/${lastJobId}`);
     const p = job.payment;
     if (!p) return;
-    const cash = p.payment_method === "cash";
     render(`<div class="center">${badge("check", "green")}<h2>Job paid</h2>
-      <p class="sub">${esc(job.customer?.name || "Customer")} · ${cash ? "Cash" : esc(p.provider || "Mobile money")}</p></div>
-      <div class="earn"><div class="small muted">${cash ? "You collected cash" : "Added to your wallet"}</div>
-        <div class="big">${cash ? money(p.total_amount) : "+" + money(p.worker_payout_amount)}</div></div>
+      <p class="sub">${esc(job.customer?.name || "Customer")} · Paid through QuickFix</p></div>
+      <div class="earn"><div class="small muted">Added to your wallet</div>
+        <div class="big">+${money(p.worker_payout_amount)}</div></div>
       <div class="split">
         <div class="row between"><span class="muted">Job total</span><span class="num">${money(p.total_amount)}</span></div>
         <div class="row between"><span class="muted">QuickFix commission (${Math.round(job.commission_rate * 100)}%)</span><span class="num">-${money(p.commission_amount)}</span></div>
         <div class="row between strong"><span>Your earnings</span><span class="num">${money(p.worker_payout_amount)}</span></div>
       </div>
-      ${cash ? `<p class="small faint mt-s">${money(p.commission_amount)} commission was deducted from your wallet because you collected cash.</p>` : ""}
       <button class="btn btn-primary btn-lg mt" id="next">Back to work</button>`);
-    if (!cash) void say(`Job paid. ${spokenMoney(p.worker_payout_amount)} has been added to your wallet.`);
+    void say(`Job paid. ${spokenMoney(p.worker_payout_amount)} has been added to your wallet.`);
     $("#next").addEventListener("click", () => {
       lastStatus = "done";
       renderKey = "";

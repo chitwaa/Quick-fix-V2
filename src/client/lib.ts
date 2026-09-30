@@ -204,6 +204,7 @@ export function setSheet(sheet: HTMLElement, html: string) {
   }
   const from = sheet.offsetHeight;
   inner.innerHTML = html;
+  hydratePhotos(inner);
   inner.classList.remove("enter");
   void inner.offsetWidth;
   inner.classList.add("enter");
@@ -213,4 +214,55 @@ export function setSheet(sheet: HTMLElement, html: string) {
   sheet.style.overflow = "hidden";
   const anim = sheet.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 280, easing: "cubic-bezier(0.2, 0.7, 0.2, 1)" });
   anim.onfinish = anim.oncancel = () => (sheet.style.overflow = "");
+}
+
+/* ---- technician profile photos ---- */
+
+const photos = new Map<string, Promise<string | null>>();
+
+/** Fetches a technician's profile photo once and keeps it for the session. */
+export function loadPhoto(userId: string): Promise<string | null> {
+  let p = photos.get(userId);
+  if (!p) {
+    p = api<{ data_url: string }>("GET", `/workers/${userId}/photo`).then((r) => r.data_url, () => null);
+    photos.set(userId, p);
+  }
+  return p;
+}
+export const forgetPhoto = (userId: string) => photos.delete(userId);
+
+/** Turns every `[data-photo="<technician id>"]` element into that technician's picture (initials show until it loads). */
+export function hydratePhotos(root: ParentNode = document) {
+  root.querySelectorAll<HTMLElement>("[data-photo]").forEach((el) => {
+    const id = el.dataset.photo!;
+    if (el.dataset.done === id) return;
+    el.dataset.done = id;
+    void loadPhoto(id).then((url) => {
+      if (!url) return;
+      el.style.backgroundImage = `url("${url}")`;
+      el.classList.add("has-img");
+    });
+  });
+}
+
+/** Downscales a chosen photo in the browser so uploads stay small on mobile data. */
+export function photoToDataUrl(file: File, max = 640): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read that file"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("That image could not be opened"));
+      img.onload = () => {
+        const k = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement("canvas");
+        c.width = Math.round(img.width * k);
+        c.height = Math.round(img.height * k);
+        c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL("image/jpeg", 0.8));
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
 }

@@ -10,7 +10,8 @@ export type JobStatus =
   | "paid"
   | "cancelled"
   | "unmatched";
-export type PaymentMethod = "mobile_money" | "cash";
+/** Customers always pay through QuickFix, which holds the money and releases the technician's share to their wallet. */
+export type PaymentMethod = "platform";
 
 export interface LatLng {
   lat: number;
@@ -78,6 +79,13 @@ export interface Worker {
   total_ratings: number;
   total_jobs_completed: number;
   docs: WorkerDoc[];
+  next_of_kin?: NextOfKin;
+}
+
+export interface NextOfKin {
+  name: string;
+  relationship: string;
+  phone: string;
 }
 
 export interface Offer {
@@ -121,7 +129,6 @@ export interface Payment {
   commission_amount: number;
   worker_payout_amount: number;
   payment_method: PaymentMethod;
-  provider?: string;
   transaction_reference: string;
   paid_at: number;
 }
@@ -129,7 +136,7 @@ export interface Payment {
 export interface WalletTx {
   id: string;
   worker_id: string;
-  type: "earning" | "commission_debit";
+  type: "earning" | "withdrawal";
   amount: number;
   balance_after: number;
   job_id: string;
@@ -158,6 +165,7 @@ export interface JobView {
     distance_km?: number;
     eta_sec?: number;
     initials: string;
+    has_photo: boolean;
   };
   customer?: { name: string; phone: string };
   payment?: Payment;
@@ -188,5 +196,6 @@ export interface WalletSummary {
   total_earned: number;
   total_commission: number;
   jobs_paid: number;
+  total_withdrawn: number;
   transactions: WalletTx[];
 }

@@ -15,6 +15,7 @@ interface Overview {
     nrc: string;
     bio: string;
     years_experience: number;
+    next_of_kin?: { name: string; relationship: string; phone: string };
     docs: { id: string; label: string; review_status: string }[];
   }[];
   recent_payments: {
@@ -81,8 +82,9 @@ function paint(o: Overview) {
   $("#kpis").innerHTML = [
     kpi("Commission earned", money(s.commission_earned), "hero"),
     kpi("Gross job value", money(s.gmv)),
-    kpi("Held in technician wallets", money(s.wallet_liability)),
-    kpi("Paid out to technicians", money(s.worker_payouts)),
+    kpi("Held for technicians", money(s.wallet_liability)),
+    kpi("Earned by technicians", money(s.worker_payouts)),
+    kpi("Withdrawn by technicians", money(s.withdrawn)),
     kpi("Paid jobs", String(s.jobs_paid)),
     kpi("Active jobs", String(s.jobs_active)),
     kpi("Customers", String(s.customers)),
@@ -99,7 +101,8 @@ function paint(o: Overview) {
         .map((a) => {
           const chip = a.status === "verified" ? "chip green" : a.status === "rejected" ? "chip red" : "chip amber";
           return `<tr><td><div class="strong">${esc(a.name)}</div><div class="small muted">${esc(a.phone)} · NRC ${esc(a.nrc)}</div>
-            <div class="small muted">${a.years_experience}y exp</div></td>
+            <div class="small muted">${a.years_experience}y exp</div>
+            <div class="small muted">${a.next_of_kin ? `Next of kin: ${esc(a.next_of_kin.name)} (${esc(a.next_of_kin.relationship)}) ${esc(a.next_of_kin.phone)}` : "No next of kin on file"}</div></td>
             <td>${esc((a.skills || []).join(", "))}</td>
             <td><div class="doc-thumbs">${a.docs.map((d) => `<button data-doc="${d.id}">${icon("file")}${esc(d.label.replace("NRC / National ID - ", "NRC ").replace("Professional ", ""))}</button>`).join("")}</div></td>
             <td><span class="${chip}">${a.status}</span></td>
@@ -121,7 +124,7 @@ function paint(o: Overview) {
       o.recent_payments
         .map(
           (p) => `<tr><td>${new Date(p.paid_at).toLocaleString()}</td><td>${esc(p.worker)}</td><td>${esc(p.skill)}</td>
-          <td>${p.payment_method === "cash" ? "Cash" : "Mobile money"}</td><td>${money(p.total_amount)}</td>
+          <td>Via QuickFix</td><td>${money(p.total_amount)}</td>
           <td class="strong" style="color:var(--green)">+${money(p.commission_amount)}</td><td>${money(p.worker_payout_amount)}</td></tr>`,
         )
         .join("")
