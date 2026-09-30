@@ -5,3 +5,4 @@ public/js
 .env.local
 .data
 *.log
+.claude
