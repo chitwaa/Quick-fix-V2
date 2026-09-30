@@ -19,8 +19,6 @@
   <link rel="stylesheet" href="app.css">
 </head>
 <body class="auth-body">
-  <a class="auth-back" href="index.html" aria-label="Back"><svg class="i"><use href="icons.svg#arrow-left"/></svg></a>
-
   <main class="auth">
     <form id="adminForm" class="auth-step" hidden novalidate>
       <h1>Admin sign in</h1>
@@ -31,7 +29,11 @@
     </form>
 
     <form id="phoneForm" class="auth-step" novalidate>
-      <h1 id="phoneTitle">Enter your phone number</h1>
+      <div class="seg" id="roleSeg" role="tablist" aria-label="I am a">
+        <button type="button" role="tab" data-role="customer" aria-selected="true">Customer</button>
+        <button type="button" role="tab" data-role="worker" aria-selected="false">Technician</button>
+      </div>
+      <h1>Enter your phone number</h1>
       <div class="phone-field">
         <span class="cc">+260</span>
         <input class="form-input" id="phone" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="97 123 4567" maxlength="14" required>
@@ -41,9 +43,17 @@
       <a class="link-btn block" id="continueAs" href="#" hidden></a>
     </form>
 
+    <form id="nameForm" class="auth-step" hidden novalidate>
+      <h1>What's your name?</h1>
+      <input class="form-input" id="fullName" autocomplete="name" placeholder="Full name" maxlength="60" required>
+      <p class="err-text" id="nameErr" hidden></p>
+      <button class="btn btn-primary btn-lg" type="submit">Continue</button>
+      <button type="button" class="link-btn block" id="changeBtn2">Use a different number</button>
+    </form>
+
     <form id="otpForm" class="auth-step" hidden novalidate>
-      <h1 id="codeTitle">Enter your code</h1>
-      <p class="auth-sub">The 6-digit code you were given when you created your account.</p>
+      <h1 id="codeTitle">Enter the code</h1>
+      <p class="auth-sub">Sent to <b id="sentTo"></b></p>
       <div class="otp-boxes" id="otpBoxes">
         <input inputmode="numeric" maxlength="1" aria-label="Digit 1" autocomplete="one-time-code">
         <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
@@ -53,27 +63,10 @@
         <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
       </div>
       <p class="err-text center" id="otpErr" style="min-height:1.3em"></p>
-      <button class="btn btn-primary btn-lg" id="verifyBtn" type="submit">Sign in</button>
+      <button class="btn btn-primary btn-lg" id="verifyBtn" type="submit">Verify</button>
       <button type="button" class="link-btn block" id="changeBtn">Use a different number</button>
-      <p class="auth-foot">Lost your code? Ask QuickFix support to reset it.</p>
+      <p class="auth-foot">Demo: use code <b>123456</b></p>
     </form>
-
-    <form id="nameForm" class="auth-step" hidden novalidate>
-      <h1>What's your name?</h1>
-      <p class="auth-sub" id="nameLead">We'll create your account for <b id="newPhone"></b>.</p>
-      <input class="form-input" id="fullName" autocomplete="name" placeholder="Full name" maxlength="60" required>
-      <p class="err-text" id="nameErr" hidden></p>
-      <button class="btn btn-primary btn-lg" type="submit">Create account</button>
-      <button type="button" class="link-btn block" id="changeBtn2">Use a different number</button>
-    </form>
-
-    <section id="codeReveal" class="auth-step" hidden>
-      <h1>Your sign-in code</h1>
-      <p class="auth-sub">Save it now. This is the only time we show it, and you'll use the same code every time you sign in.</p>
-      <div class="code-card" id="revealCode" aria-live="polite"></div>
-      <button class="btn btn-secondary btn-lg" id="copyBtn" type="button">Copy code</button>
-      <button class="btn btn-primary btn-lg" id="savedBtn" type="button">I've saved it</button>
-    </section>
   </main>
 
   <script src="js/login.js"></script>

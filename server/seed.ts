@@ -2,6 +2,9 @@ import { createHmac, randomBytes, scryptSync } from "crypto";
 import type { User, Worker } from "../shared/types";
 import type { DB } from "./store";
 
+/** Demo verification code. Real SMS is not connected yet, so every phone number verifies with this code. */
+export const demoOtp = () => process.env.DEMO_OTP || "123456";
+
 /** Current data-model version. Bumping it runs the matching step in `migrate`. */
 const VERSION = 2;
 
@@ -64,12 +67,12 @@ function ensureAdmins(db: DB, now: number): boolean {
 /**
  * Makes sure the real, pre-verified welder exists. Configured by environment variables so the person's phone
  * number and login code stay out of the repository:
- *   SEED_WORKER_PHONE  e.g. 0977123456     SEED_WORKER_CODE  6 digits     SEED_WORKER_NAME  (optional)
+ *   SEED_WORKER_PHONE  e.g. 0977123456     SEED_WORKER_NAME  (optional)
+ * They sign in like anyone else: phone number, then the demo code.
  */
 function ensureVerifiedWelder(db: DB, now: number): boolean {
   const phoneRaw = process.env.SEED_WORKER_PHONE;
-  const code = process.env.SEED_WORKER_CODE;
-  if (!phoneRaw || !/^\d{6}$/.test(code || "")) return false;
+  if (!phoneRaw) return false;
   const phone = normalizeZm(phoneRaw);
   if (!phone) return false;
 
@@ -84,7 +87,6 @@ function ensureVerifiedWelder(db: DB, now: number): boolean {
       is_phone_verified: true,
       created_at: now,
     };
-    setLoginCode(user, code as string);
     db.users[user.id] = user;
     changed = true;
   }

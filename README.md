@@ -6,10 +6,10 @@ On-demand skilled workers, Yango-style. Customers request a plumber, electrician
 
 | Flow | Where |
 | --- | --- |
-| Phone number + permanent sign-in code (created once at signup) | `public/login.html` |
+| Logo splash, then sign in as Customer or Technician with phone number + demo code | `public/index.html`, `public/login.html` |
 | Customer: pick service, drag pin, request, live tracking, chat, call, pay (mobile money / cash), rate | `public/customer.html` |
 | Technician: register + upload documents, verification, go online, job offers, drive to customer, chat, wallet | `public/onboarding.html`, `public/worker.html` |
-| Admin: commission earned, money held in wallets, approve/reject technicians, view documents, change commission %, reset a lost sign-in code | `public/admin.html` |
+| Admin: commission earned, money held in wallets, approve/reject technicians, view documents, change commission % | `public/admin.html` |
 | API (TypeScript serverless function) | `api/index.ts` -> `server/` |
 | Frontend logic (TypeScript, bundled by esbuild) | `src/client/` |
 
@@ -27,10 +27,10 @@ On-demand skilled workers, Yango-style. Customers request a plumber, electrician
 
 ### Real people only (no simulation)
 Everything is live: real accounts, real technicians, real phone GPS.
-- **Sign-in:** enter your number. A new number is asked for a name and gets a **6-digit sign-in code, shown once**. Every later sign-in uses that same code (hashed in the database; 5 wrong tries lock the account for 15 minutes). Lost code: an admin resets it from the dashboard. There is no SMS gateway yet, so this stands in for one; the number is not verified by text.
+- **Sign-in:** open the app (logo splash), pick Customer or Technician, enter your phone number. A new number is asked for a name, then both new and returning numbers enter the verification code, which is **always `123456`** for now (no SMS gateway yet). The phone number is tied to the account, so signing in with it always returns the same account. Change the code with `DEMO_OTP`.
 - **Matching:** only verified technicians who are online (location sent in the last 90 s), have the trade and are within 25 km get offers, nearest first, 45 s each. If nobody is online the customer sees "No technician available".
 - **Chat and call:** once a technician accepts, both people get a message button (in-app chat, polled every 2 s) and a call button on the job card.
-- **Pre-verified technician:** set `SEED_WORKER_PHONE`, `SEED_WORKER_CODE` (6 digits) and optionally `SEED_WORKER_NAME` and that person is created as a verified welder who signs in with that code. Other technicians register with documents and an admin approves them.
+- **Pre-verified technician:** set `SEED_WORKER_PHONE` and optionally `SEED_WORKER_NAME`; that person is created as a verified welder and signs in with the phone number and the demo code. Other technicians register with documents and an admin approves them.
 - **Admin:** signs in with an **email address and password only** at `/login.html?role=admin`. Set `ADMIN_EMAIL` (one or several, comma-separated) and `ADMIN_PASSWORD` (10+ characters); the account is created for you and changing the password variable rotates it. Five wrong attempts lock it for 15 minutes.
 
 ### Installable app (PWA)
@@ -59,7 +59,7 @@ npm run typecheck
 ```
 Locally, data is stored in `.data/db.json` (git-ignored). Delete it to reset.
 
-To try everything locally, run with `ADMIN_EMAIL=you@example.com ADMIN_PASSWORD=some-long-password SEED_WORKER_PHONE=0977123456 SEED_WORKER_CODE=424242`, then sign in at `/login.html?role=admin`.
+To try everything locally, run with `ADMIN_EMAIL=you@example.com ADMIN_PASSWORD=some-long-password SEED_WORKER_PHONE=0977123456`, then sign in at `/login.html?role=admin`.
 
 ## Deploy to Vercel (free)
 
@@ -68,14 +68,14 @@ To try everything locally, run with `ADMIN_EMAIL=you@example.com ADMIN_PASSWORD=
 3. **Set env vars** (Project -> Settings -> Environment Variables):
    - `SESSION_SECRET` - any long random string (signs login tokens). **Required.**
    - `ADMIN_EMAIL` and `ADMIN_PASSWORD` - the admin account (email + password sign-in).
-   - `SEED_WORKER_PHONE`, `SEED_WORKER_CODE`, `SEED_WORKER_NAME` - the pre-verified welder (see above).
+   - `SEED_WORKER_PHONE`, `SEED_WORKER_NAME` - the pre-verified welder (see above).
    - Optional: `COMMISSION_RATE` (default `0.15`), `DRIVE_SPEED_KMH` (ETA estimate, default 25).
 4. Deploy. Visit `/api/health` to confirm `"store":"supabase"` (if the database is unreachable it returns HTTP 500 with the reason).
 
 ### Notes / limits to know about
 - **No websockets on Vercel functions**, so live tracking uses 2-3 s polling. This is plenty for a demo. Supabase's free tier has no per-request cap, but free projects pause after a week of inactivity (resume from the dashboard). If you use Upstash instead, its free tier is a few hundred thousand commands per month and each poll costs 1-2.
 - All app state is one JSON document in a single Supabase row (or Redis key), written with optimistic concurrency (compare-and-set + automatic retry), so concurrent requests can't overwrite each other. That is fine for a prototype. For a real launch, move to Postgres (your MySQL/ERD design in `Schema_ERD.mwb` maps onto it: `users`, `worker_profiles`, `job_requests`, `payments`, `wallet_transactions`, ...).
-- **Phone numbers are not verified by SMS.** Whoever registers a number first owns it. Before a wide launch, send the code by SMS (Twilio / Africa's Talking) inside `POST /api/auth/register` instead of showing it.
+- **Phone numbers are not really verified.** Everyone uses the same demo code, so anyone who knows a number can sign in to it. Before a wide launch, generate a random code per request and send it by SMS (Twilio / Africa's Talking), then check it in `POST /api/auth/register` and `POST /api/auth/login`.
 - **Real money is not moved.** Mobile-money payment is a simulated prompt; wire in MTN MoMo / Airtel Money / Lenco etc. at `POST /api/jobs/:id/pay`.
 - Map tiles come from OpenStreetMap's public tile server (desaturated with a CSS filter so the UI stands out). Fine for a project, but use a tile provider with an API key if traffic grows.
 - Verification documents are downscaled in the browser and stored as data URLs in separate `doc:<id>` rows. Use object storage (e.g. Vercel Blob/S3) for production.

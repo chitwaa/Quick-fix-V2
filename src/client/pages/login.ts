@@ -2,35 +2,23 @@ import { $, api, getUser, setSession, toast, type SessionUser } from "../lib";
 
 const params = new URLSearchParams(location.search);
 const isAdmin = params.get("role") === "admin";
-const wantRole = params.get("role") === "worker" ? "worker" : "customer";
+let wantRole: "customer" | "worker" = params.get("role") === "worker" ? "worker" : "customer";
 const home = (role: string) => (role === "worker" ? "worker.html" : role === "admin" ? "admin.html" : "customer.html");
-
-// Never bounce the visitor away: they may want a different account. An existing session is only offered as a link.
-const existing = getUser();
-if (existing) {
-  const link = $<HTMLAnchorElement>("#continueAs");
-  link.href = home(existing.role);
-  link.textContent = `Continue as ${existing.full_name || existing.phone || existing.role}`;
-  link.hidden = false;
-}
-
-if (wantRole === "worker") $("#phoneTitle").textContent = "Technician sign in";
 
 const phoneForm = $<HTMLFormElement>("#phoneForm");
 const otpForm = $<HTMLFormElement>("#otpForm");
 const nameForm = $<HTMLFormElement>("#nameForm");
-const reveal = $("#codeReveal");
 const adminForm = $<HTMLFormElement>("#adminForm");
 const phoneInput = $<HTMLInputElement>("#phone");
 const boxes = Array.from(document.querySelectorAll<HTMLInputElement>("#otpBoxes input"));
 const LEN = boxes.length;
 
 let phone = "";
-let session: { token: string; user: SessionUser } | null = null;
-let loginCode = "";
+let name = ""; // set while creating a new account
+let isNew = false;
 
 function show(step: HTMLElement) {
-  [phoneForm, otpForm, nameForm, reveal, adminForm].forEach((f) => (f.hidden = f !== step));
+  [phoneForm, otpForm, nameForm, adminForm].forEach((f) => (f.hidden = f !== step));
 }
 
 const pretty = (p: string) => p.replace(/^(\+260)(\d{2})(\d{3})(\d{4})$/, "$1 $2 $3 $4");
@@ -40,6 +28,28 @@ function clearBoxes() {
     b.value = "";
     b.classList.remove("filled");
   });
+}
+
+/* Customer / Technician switch */
+const seg = $("#roleSeg");
+function paintRole() {
+  seg.querySelectorAll<HTMLButtonElement>("button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.role === wantRole)));
+}
+seg.addEventListener("click", (e) => {
+  const b = (e.target as Element).closest<HTMLButtonElement>("button[data-role]");
+  if (!b) return;
+  wantRole = b.dataset.role as typeof wantRole;
+  paintRole();
+});
+paintRole();
+
+// Never bounce the visitor away: they may want a different account. An existing session is only offered as a link.
+const existing = getUser();
+if (existing) {
+  const link = $<HTMLAnchorElement>("#continueAs");
+  link.href = home(existing.role);
+  link.textContent = `Continue as ${existing.full_name || existing.phone || existing.role}`;
+  link.hidden = false;
 }
 
 /* Admins: email + password only */
@@ -64,7 +74,16 @@ adminForm.addEventListener("submit", async (e) => {
   }
 });
 
-/* 1. phone number: decides between "sign in" and "create account" */
+function askCode() {
+  $("#sentTo").textContent = pretty(phone);
+  $("#codeTitle").textContent = isNew ? "Verify your number" : "Enter the code";
+  clearBoxes();
+  $("#otpErr").textContent = "";
+  show(otpForm);
+  boxes[0].focus();
+}
+
+/* 1. phone number: existing account -> code, new number -> name first */
 phoneForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const err = $("#phoneErr");
@@ -72,18 +91,13 @@ phoneForm.addEventListener("submit", async (e) => {
   const btn = $<HTMLButtonElement>("#sendBtn");
   btn.disabled = true;
   try {
-    const r = await api<{ phone: string; exists: boolean; name?: string }>("POST", "/auth/lookup", { phone: phoneInput.value });
+    const r = await api<{ phone: string; exists: boolean }>("POST", "/auth/lookup", { phone: phoneInput.value });
     phone = r.phone;
-    if (r.exists) {
-      $("#codeTitle").textContent = r.name ? `Welcome back, ${r.name}` : "Enter your code";
-      clearBoxes();
-      show(otpForm);
-      boxes[0].focus();
-    } else {
-      $("#newPhone").textContent = pretty(phone);
+    isNew = !r.exists;
+    if (isNew) {
       show(nameForm);
       $<HTMLInputElement>("#fullName").focus();
-    }
+    } else askCode();
   } catch (ex) {
     err.textContent = (ex as Error).message;
     err.hidden = false;
@@ -92,11 +106,23 @@ phoneForm.addEventListener("submit", async (e) => {
   }
 });
 
+nameForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  name = $<HTMLInputElement>("#fullName").value.trim();
+  if (name.length < 2) {
+    const err = $("#nameErr");
+    err.textContent = "Please enter your name";
+    err.hidden = false;
+    return;
+  }
+  askCode();
+});
+
 const back = () => show(phoneForm);
 $("#changeBtn").addEventListener("click", back);
 $("#changeBtn2").addEventListener("click", back);
 
-/* 2a. existing account: the same code every time */
+/* 2. the code (demo: always 123456). Signs in, or creates the account tied to this number. */
 boxes.forEach((b, i) => {
   b.addEventListener("input", () => {
     b.value = b.value.replace(/\D/g, "").slice(-1);
@@ -128,7 +154,9 @@ otpForm.addEventListener("submit", async (e) => {
   const btn = $<HTMLButtonElement>("#verifyBtn");
   btn.disabled = true;
   try {
-    const r = await api<{ token: string; user: SessionUser }>("POST", "/auth/login", { phone, code });
+    const r = isNew
+      ? await api<{ token: string; user: SessionUser }>("POST", "/auth/register", { phone, name, role: wantRole, code })
+      : await api<{ token: string; user: SessionUser }>("POST", "/auth/login", { phone, code });
     finish(r.token, r.user);
   } catch (ex) {
     err.textContent = (ex as Error).message;
@@ -139,40 +167,9 @@ otpForm.addEventListener("submit", async (e) => {
   }
 });
 
-/* 2b. new account: pick a name, get a permanent code, shown once */
-nameForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const err = $("#nameErr");
-  err.hidden = true;
-  try {
-    const r = await api<{ token: string; user: SessionUser; login_code: string }>("POST", "/auth/register", {
-      phone,
-      name: $<HTMLInputElement>("#fullName").value,
-      role: wantRole,
-    });
-    session = r;
-    loginCode = r.login_code;
-    $("#revealCode").textContent = loginCode;
-    show(reveal);
-  } catch (ex) {
-    err.textContent = (ex as Error).message;
-    err.hidden = false;
-  }
-});
-
-$("#copyBtn").addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText(loginCode);
-    toast("Code copied", "success");
-  } catch {
-    toast("Select the code and copy it", "info");
-  }
-});
-$("#savedBtn").addEventListener("click", () => session && finish(session.token, session.user));
-
 function finish(token: string, user: SessionUser) {
   setSession(token, user);
-  if (user.role !== wantRole && user.role !== "admin") {
+  if (user.role !== wantRole) {
     toast(`This number is registered as a ${user.role}. Taking you to your account.`);
     setTimeout(() => (location.href = home(user.role)), 1400);
   } else location.href = home(user.role);

@@ -22,9 +22,9 @@ async function main() {
 
   // 12 simultaneous sign-ups all mutate the same database row. Every one must survive.
   const phones = Array.from({ length: 12 }, (_, i) => `09776000${String(i).padStart(2, "0")}`);
-  const made = await Promise.all(phones.map((phone) => call("/api/auth/register", { phone, name: "Load Test", role: "customer" })));
+  const made = await Promise.all(phones.map((phone) => call("/api/auth/register", { phone, name: "Load Test", role: "customer", code: "123456" })));
   assert.ok(made.every((r) => r.status === 200), `all sign-ups succeed: ${made.map((r) => r.status)}`);
-  const back = await Promise.all(phones.map((phone, i) => call("/api/auth/login", { phone, code: made[i].body.login_code })));
+  const back = await Promise.all(phones.map((phone, i) => call("/api/auth/login", { phone, code: "123456" })));
   assert.ok(back.every((r) => r.status === 200), `every account survived concurrent writes: ${back.map((r) => r.status)}`);
 
   console.log(`Supabase backend OK. Conflicts detected and retried: ${mock.stats.conflicts}, reads: ${mock.stats.reads}, writes: ${mock.stats.writes}`);

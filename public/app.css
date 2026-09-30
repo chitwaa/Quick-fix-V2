@@ -302,7 +302,7 @@ button, a, label, .skill, .pill { touch-action: manipulation; }
 .auth-body { background: var(--surface); min-height: 100vh; }
 .auth-back { position: absolute; top: max(14px, env(safe-area-inset-top)); left: 14px; width: 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: var(--ink); background: var(--surface-2); }
 .auth-back .i { width: 20px; height: 20px; }
-.auth { max-width: 420px; margin: 0 auto; padding: 96px 20px 32px; }
+.auth { max-width: 420px; margin: 0 auto; padding: 72px 20px 32px; }
 .auth h1 { font-size: 1.75rem; line-height: 1.15; margin-bottom: 8px; }
 .auth-sub { color: var(--ink-2); font-size: 0.95rem; margin-bottom: 24px; }
 .auth h1 + .phone-field { margin-top: 24px; }
@@ -356,3 +356,16 @@ button, a, label, .skill, .pill { touch-action: manipulation; }
 .chat-form input:focus { outline: none; border-color: var(--ink); }
 .chat-send { width: 46px; height: 46px; border-radius: 50%; border: 0; background: var(--ink); color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .chat-send .i { width: 20px; height: 20px; }
+
+.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin-bottom: 28px; border-radius: 14px; background: var(--surface-2); }
+.seg button { font: inherit; font-weight: 600; font-size: 0.95rem; padding: 11px 0; border: 0; border-radius: 11px; background: transparent; color: var(--ink-2); cursor: pointer; transition: background var(--t), color var(--t), box-shadow var(--t); }
+.seg button[aria-selected="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px rgba(16, 24, 40, 0.14); }
+
+/* ---- Splash ---- */
+.splash { min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 18px; background: var(--surface); animation: splashOut 420ms var(--ease) 1500ms forwards; }
+.splash .logo-mark { width: 84px; height: 84px; border-radius: 26px; animation: splashIn 700ms var(--ease) both; }
+.splash .logo-mark .i { width: 42px; height: 42px; }
+.splash b { font-size: 1.7rem; letter-spacing: -0.03em; animation: splashIn 700ms var(--ease) 120ms both; }
+@keyframes splashIn { from { opacity: 0; transform: scale(0.86) translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes splashOut { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .splash, .splash .logo-mark, .splash b { animation-duration: 1ms; } .splash { animation-delay: 700ms; } }

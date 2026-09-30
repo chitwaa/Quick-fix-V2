@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomInt, timingSafeEqual } from "crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import type {
   ChatMessage,
   Job,
@@ -11,7 +11,7 @@ import type {
   WorkerDoc,
 } from "../shared/types";
 import { getDoc, loadDB, putDoc, saveDB, storeMode, type DB } from "./store";
-import { ensureSeed, hashCode, normalizeZm, setLoginCode } from "./seed";
+import { demoOtp, ensureSeed, hashCode, normalizeZm } from "./seed";
 import { REQUIRED_DOCS, SKILLS, skillById } from "./skills";
 import { round2 } from "./geo";
 import {
@@ -174,7 +174,6 @@ route("GET", "/api/config", (c) => ({
 
 const MAX_FAILS = 5;
 const LOCK_MS = 15 * 60_000;
-const newCode = () => String(randomInt(0, 1_000_000)).padStart(6, "0");
 const findByPhone = (db: DB, phone: string) => Object.values(db.users).find((u) => u.phone === phone);
 
 /** Step 1: does this number already have an account? Decides between "enter your code" and "create account". */
@@ -185,20 +184,19 @@ route("POST", "/api/auth/lookup", (c) => {
   return { phone, exists: !!user, name: user?.full_name.split(" ")[0] };
 });
 
-/** New account. The login code is generated once and shown once; the same code signs the user in from then on. */
+/** New account, tied to the phone number. The number is "verified" with the demo code (no SMS gateway yet). */
 route("POST", "/api/auth/register", (c) => {
   const phone = normalizePhone(c.body?.phone);
   if (!phone) throw bad("Enter a valid Zambian mobile number");
-  if (findByPhone(c.db, phone)) throw new HttpError(409, "This number already has an account. Sign in with your code.");
+  if (findByPhone(c.db, phone)) throw new HttpError(409, "This number already has an account. Sign in instead.");
+  if (String(c.body?.code ?? "").trim() !== demoOtp()) throw bad("That code is not correct");
   const name = str(c.body?.name, 60);
   if (name.length < 2) throw bad("Please enter your name");
-  const wanted: Role = c.body?.role === "worker" ? "worker" : "customer";
-  const user: User = { id: uid("u"), phone, full_name: name, role: wanted, is_phone_verified: false, created_at: c.now };
-  const code = newCode();
-  setLoginCode(user, code);
+  const role: Role = c.body?.role === "worker" ? "worker" : "customer";
+  const user: User = { id: uid("u"), phone, full_name: name, role, is_phone_verified: true, created_at: c.now };
   c.db.users[user.id] = user;
   c.dirty = true;
-  return { token: signToken(user.id, c.now), user: publicUser(user), login_code: code };
+  return { token: signToken(user.id, c.now), user: publicUser(user) };
 });
 
 /** Checks a secret against a user's stored hash, counting failures and locking the account after too many. */
@@ -228,9 +226,8 @@ route("POST", "/api/auth/login", (c) => {
   const phone = normalizePhone(c.body?.phone);
   if (!phone) throw bad("Invalid phone number");
   const user = findByPhone(c.db, phone);
-  if (user?.role === "admin") throw bad("That code is not correct");
-  checkSecret(c, user, String(c.body?.code ?? "").trim(), () => bad("That code is not correct"));
-  return { token: signToken(user!.id, c.now), user: publicUser(user!) };
+  if (!user || user.role === "admin" || String(c.body?.code ?? "").trim() !== demoOtp()) throw bad("That code is not correct");
+  return { token: signToken(user.id, c.now), user: publicUser(user) };
 });
 
 /** Admins sign in with an email address and password only. */
@@ -671,17 +668,6 @@ route("POST", "/api/admin/settings", (c) => {
   c.db.settings.commission_rate = rate;
   c.dirty = true;
   return { commission_rate: rate };
-});
-
-route("POST", "/api/admin/reset-code", (c) => {
-  needUser(c, "admin");
-  const phone = normalizePhone(c.body?.phone);
-  const user = phone ? findByPhone(c.db, phone) : undefined;
-  if (!user) throw new HttpError(404, "No account with that number");
-  const code = newCode();
-  setLoginCode(user, code);
-  c.dirty = true;
-  return { phone: user.phone, name: user.full_name, login_code: code };
 });
 
 /* ------------------------------------------------------------ dispatch */
