@@ -20,6 +20,7 @@ import {
   cfg,
   isOpen,
   jobView,
+  isEligible,
   offerView,
   payJob,
 } from "./engine";
@@ -134,7 +135,7 @@ function walletSummary(db: DB, w: Worker): WalletSummary {
 
 function workerCanSee(c: Ctx, job: Job) {
   const u = needUser(c);
-  const ok = u.role === "admin" || job.customer_id === u.id || job.worker_id === u.id || job.offer?.worker_id === u.id;
+  const ok = u.role === "admin" || job.customer_id === u.id || job.worker_id === u.id || isEligible(c.db, job, u.id, c.now);
   if (!ok) throw new HttpError(404, "Job not found");
 }
 
@@ -165,7 +166,7 @@ route("GET", "/api/health", (c) => ({ ok: true, store: storeMode() }));
 
 route("GET", "/api/config", (c) => ({
   commission_rate: c.db.settings.commission_rate,
-  offer_ttl_sec: cfg().offerTtlMs / 1000,
+  search_window_sec: cfg().searchWindowMs / 1000,
   skills: SKILLS,
   required_docs: REQUIRED_DOCS,
 }));
@@ -324,7 +325,6 @@ route("POST", "/api/jobs/:id/cancel", (c) => {
   job.status = "cancelled";
   job.cancelled_at = c.now;
   job.cancel_reason = str(c.body?.reason, 120) || "Cancelled by customer";
-  job.offer = undefined;
   c.dirty = true;
   return { job: jobView(c.db, job, c.now, "customer") };
 });
@@ -336,7 +336,7 @@ route("POST", "/api/jobs/:id/retry", (c) => {
   if (job.status !== "unmatched") throw bad("Nothing to retry");
   job.status = "searching";
   job.tried = [];
-  job.offer = undefined;
+  job.search_started_at = c.now;
   c.dirty = true;
   advanceAll(c.db, c.now);
   return { job: jobView(c.db, job, c.now, "customer") };
@@ -470,7 +470,9 @@ route("GET", "/api/worker/state", (c) => {
   if (!w) return { user: publicUser(u), worker: null };
   if (advanceAll(c.db, c.now)) c.dirty = true;
   const active = activeJobFor(c.db, u.id);
-  const offerJob = Object.values(c.db.jobs).find((j) => j.status === "searching" && j.offer?.worker_id === u.id);
+  const offerJob = Object.values(c.db.jobs)
+    .filter((j) => isEligible(c.db, j, u.id, c.now))
+    .sort((a, b) => a.created_at - b.created_at)[0];
   const startOfDay = new Date(c.now);
   startOfDay.setHours(0, 0, 0, 0);
   const today = Object.values(c.db.payments).filter((p) => p.worker_id === u.id && p.paid_at >= startOfDay.getTime());
@@ -479,7 +481,7 @@ route("GET", "/api/worker/state", (c) => {
     worker: { ...w, docs: w.docs.map(({ id, type, label, review_status, rejection_reason }) => ({ id, type, label, review_status, rejection_reason })) },
     now: c.now,
     active_job: active ? jobView(c.db, active, c.now, "worker") : null,
-    offer: offerJob ? offerView(c.db, offerJob, w) : null,
+    offer: offerJob ? offerView(c.db, offerJob, w, c.now) : null,
     today: {
       earnings: round2(today.reduce((s, p) => s + p.worker_payout_amount, 0)),
       commission: round2(today.reduce((s, p) => s + p.commission_amount, 0)),
@@ -518,7 +520,10 @@ route("POST", "/api/worker/jobs/:id/accept", (c) => {
   const w = needWorker(c);
   const job = getJob(c, c.params.id);
   advanceAll(c.db, c.now);
-  if (job.status !== "searching" || job.offer?.worker_id !== w.user_id) throw new HttpError(409, "This offer is no longer available");
+  // First to accept wins. Saves are compare-and-set, so if two technicians tap at once only one save lands and the other sees this.
+  if (job.status === "unmatched" || job.status === "cancelled") throw new HttpError(409, "This request is no longer available");
+  if (job.status !== "searching") throw new HttpError(409, "Another technician accepted this job first");
+  if (!isEligible(c.db, job, w.user_id, c.now)) throw new HttpError(409, "This request is no longer available to you");
   if (activeJobFor(c.db, w.user_id)) throw bad("You already have an active job");
   const start = c.body?.location ? loc(c.body.location) : w.location;
   if (start) {
@@ -533,9 +538,8 @@ route("POST", "/api/worker/jobs/:id/accept", (c) => {
 route("POST", "/api/worker/jobs/:id/decline", (c) => {
   const w = needWorker(c);
   const job = getJob(c, c.params.id);
-  if (job.status !== "searching" || job.offer?.worker_id !== w.user_id) return { ok: true };
-  job.tried.push(w.user_id);
-  job.offer = undefined;
+  if (job.status !== "searching") return { ok: true };
+  if (!job.tried.includes(w.user_id)) job.tried.push(w.user_id);
   advanceAll(c.db, c.now);
   c.dirty = true;
   return { ok: true };
@@ -625,7 +629,7 @@ route("GET", "/api/workers/:id/photo", async (c) => {
   const related =
     u.role === "admin" ||
     u.id === id ||
-    Object.values(c.db.jobs).some((j) => j.customer_id === u.id && (j.worker_id === id || j.offer?.worker_id === id));
+    Object.values(c.db.jobs).some((j) => j.customer_id === u.id && j.worker_id === id);
   if (!related) throw new HttpError(404, "Photo not found");
   const data = await photoOf(c, id);
   if (!data) throw new HttpError(404, "No photo");

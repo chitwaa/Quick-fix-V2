@@ -13,9 +13,10 @@ import { skillById } from "./skills";
 export const cfg = () => ({
   /** Average road speed used to estimate arrival times. */
   driveKmh: Number(process.env.DRIVE_SPEED_KMH ?? 25),
-  /** How long a real technician has to accept an offer before it moves to the next one. */
-  offerTtlMs: 45_000,
-  radiusKm: 25,
+  /** A request is shown to every eligible technician at once for this long; the first to accept gets the job. */
+  searchWindowMs: 60_000,
+  /** Only technicians this close (straight line) to the job are notified. */
+  radiusKm: Number(process.env.MATCH_RADIUS_KM ?? 5),
   heartbeatMs: 90_000,
 });
 
@@ -31,68 +32,56 @@ export function workerPosition(db: DB, job: Job): LatLng | undefined {
   return job.worker_id ? db.workers[job.worker_id]?.location : undefined;
 }
 
-function pickNext(db: DB, job: Job, now: number): Worker | undefined {
+const searchStart = (job: Job) => job.search_started_at ?? job.created_at;
+export const searchExpiresAt = (job: Job) => searchStart(job) + cfg().searchWindowMs;
+
+/**
+ * Every technician who should see this request right now: verified, online with a fresh location, free, has the
+ * trade, has not declined, and is within the radius. There is no ranking: it is first to accept, first served.
+ */
+export function eligibleWorkers(db: DB, job: Job, now: number): Worker[] {
   const c = cfg();
   const busy = new Set(
     Object.values(db.jobs)
       .filter((j) => j.worker_id && (isActive(j.status) || j.status === "completed"))
       .map((j) => j.worker_id as string),
   );
-  return Object.values(db.workers)
-    .filter(
-      (w) =>
-        w.verification_status === "verified" &&
-        w.is_available &&
-        w.user_id !== job.customer_id &&
-        w.skill_ids.includes(job.skill_id) &&
-        !job.tried.includes(w.user_id) &&
-        !busy.has(w.user_id) &&
-        w.location &&
-        w.location_at &&
-        now - w.location_at <= c.heartbeatMs &&
-        haversineKm(w.location, job.location) <= c.radiusKm,
-    )
-    .sort(
-      (a, b) =>
-        haversineKm(a.location as LatLng, job.location) - haversineKm(b.location as LatLng, job.location) ||
-        b.average_rating - a.average_rating,
-    )[0];
+  return Object.values(db.workers).filter(
+    (w) =>
+      w.verification_status === "verified" &&
+      w.is_available &&
+      w.user_id !== job.customer_id &&
+      w.skill_ids.includes(job.skill_id) &&
+      !job.tried.includes(w.user_id) &&
+      !busy.has(w.user_id) &&
+      !!w.location &&
+      !!w.location_at &&
+      now - w.location_at <= c.heartbeatMs &&
+      haversineKm(w.location, job.location) <= c.radiusKm,
+  );
 }
+
+export const isEligible = (db: DB, job: Job, workerId: string, now: number) =>
+  job.status === "searching" && now < searchExpiresAt(job) && eligibleWorkers(db, job, now).some((w) => w.user_id === workerId);
 
 export function acceptJob(db: DB, job: Job, workerId: string, start: LatLng | undefined, at: number) {
   job.status = "accepted";
   job.worker_id = workerId;
   job.accepted_at = at;
   job.worker_start = start ?? db.workers[workerId]?.location ?? job.location;
-  job.offer = undefined;
 }
 
 /** Lazily advances a job's state machine. Returns true when the job was modified. */
 export function advanceJob(db: DB, job: Job, now: number): boolean {
   let dirty = false;
-  const c = cfg();
 
   if (job.status === "searching") {
-    for (let i = 0; i < 8 && job.status === "searching"; i++) {
-      if (job.offer) {
-        if (now >= job.offer.expires_at) {
-          job.tried.push(job.offer.worker_id);
-          job.offer = undefined;
-          dirty = true;
-        } else return dirty;
-      }
-      const next = pickNext(db, job, now);
-      if (!next) {
-        job.status = "unmatched";
-        return true;
-      }
-      job.offer = {
-        worker_id: next.user_id,
-        offered_at: now,
-        expires_at: now + c.offerTtlMs,
-      };
-      dirty = true;
+    // Nobody left who could take it (none online nearby, or all declined), or the search window ran out.
+    if (now >= searchExpiresAt(job) || eligibleWorkers(db, job, now).length === 0) {
+      job.status = "unmatched";
+      return true;
     }
+    return dirty;
   }
 
   const w = job.worker_id ? db.workers[job.worker_id] : undefined;
@@ -137,7 +126,7 @@ export function jobView(db: DB, job: Job, now: number, viewer: "customer" | "wor
     created_at: job.created_at,
     rating: job.rating,
     cancel_reason: job.cancel_reason,
-    search_round: job.tried.length + 1,
+    notified: job.status === "searching" ? eligibleWorkers(db, job, now).length : undefined,
     chat_count: (db.messages[job.id] ?? []).filter((m) => m.from !== viewer).length,
   };
   const w = job.worker_id ? db.workers[job.worker_id] : undefined;
@@ -166,8 +155,8 @@ export function jobView(db: DB, job: Job, now: number, viewer: "customer" | "wor
   return view;
 }
 
-export function offerView(db: DB, job: Job, worker: Worker): OfferView | undefined {
-  if (!job.offer || job.offer.worker_id !== worker.user_id) return undefined;
+export function offerView(db: DB, job: Job, worker: Worker, now: number): OfferView | undefined {
+  if (!isEligible(db, job, worker.user_id, now)) return undefined;
   const skill = skillById(job.skill_id)!;
   const from = worker.location ?? job.location;
   const km = roadKm(from, job.location);
@@ -183,7 +172,7 @@ export function offerView(db: DB, job: Job, worker: Worker): OfferView | undefin
     price: job.quoted_price,
     commission_rate: job.commission_rate_applied,
     net_earnings: round2(job.quoted_price * (1 - job.commission_rate_applied)),
-    expires_at: job.offer.expires_at,
+    expires_at: searchExpiresAt(job),
     customer_first_name: (cu?.full_name || "Customer").split(" ")[0],
   };
 }

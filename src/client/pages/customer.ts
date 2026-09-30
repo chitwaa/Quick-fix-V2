@@ -148,7 +148,7 @@ function trackJob(j: JobView) {
 
 function renderJob() {
   const j = job!;
-  const key = `${j.status}:${j.status === "searching" ? j.search_round : ""}`;
+  const key = j.status;
   if (key !== renderKey) {
     renderKey = key;
     renderJobSheet(j);
@@ -174,6 +174,7 @@ function renderJobSheet(j: JobView) {
         <div class="radar"><i></i><i></i><i></i><b>${icon(j.skill.icon)}</b></div>
         <h2>Finding your ${esc(j.skill.name.toLowerCase())}</h2>
         <p class="sub">${esc(j.description)}</p>
+        <p class="small muted" id="notified" style="margin:-8px 0 8px"></p>
         ${cancelBtn}</div>`);
       break;
     case "unmatched":
@@ -234,6 +235,8 @@ function renderJobSheet(j: JobView) {
 
 function updateLive(j: JobView) {
   const w = j.worker;
+  const nf = document.getElementById("notified");
+  if (nf && j.notified !== undefined) nf.textContent = `Sent to ${j.notified} technician${j.notified === 1 ? "" : "s"} nearby. First to accept gets the job.`;
   if (w && ["accepted", "arrived", "in_progress"].includes(j.status)) chatSync(j, w.name);
   if (w?.location && ["accepted", "arrived", "in_progress"].includes(j.status)) {
     if (!workerMarker) {

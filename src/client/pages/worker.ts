@@ -650,7 +650,16 @@ async function refresh() {
   }
   paintTop();
   if (state.offer && !state.active_job) showOffer(state.offer);
-  else if (!state.offer && !document.querySelector("#offerOverlay .offer")) offerShown = "";
+  else if (!state.offer) {
+    const ov = document.getElementById("offerOverlay");
+    if (ov) {
+      // Someone else took it (or it was cancelled) while this technician was looking at it.
+      clearInterval(offerTimer);
+      ov.remove();
+      if (!state.active_job) toast("That job was taken by another technician", "info");
+    }
+    offerShown = "";
+  }
   paintView();
   if (!centered && !state.active_job) {
     centered = true;

@@ -88,12 +88,6 @@ export interface NextOfKin {
   phone: string;
 }
 
-export interface Offer {
-  worker_id: string;
-  offered_at: number;
-  expires_at: number;
-}
-
 export interface Job {
   id: string;
   customer_id: string;
@@ -106,8 +100,10 @@ export interface Job {
   quoted_price: number;
   final_price?: number;
   commission_rate_applied: number;
-  offer?: Offer;
+  /** Technicians who declined this request. Everyone else who is eligible sees it and the first to accept gets it. */
   tried: string[];
+  /** When the current search began (reset by "search again"); the request lapses after the search window. */
+  search_started_at?: number;
   created_at: number;
   accepted_at?: number;
   arrived_at?: number;
@@ -171,7 +167,8 @@ export interface JobView {
   payment?: Payment;
   rating?: number;
   cancel_reason?: string;
-  search_round?: number;
+  /** How many technicians can currently see this request (while searching). */
+  notified?: number;
   /** Number of chat messages from the other party (the client compares it with what it has already seen). */
   chat_count: number;
 }

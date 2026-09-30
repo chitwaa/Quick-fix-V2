@@ -166,6 +166,58 @@ export const done = (async () => {
   assert.equal((await call("GET", `/api/workers/${tech.user.id}/photo`, undefined, custTok)).data_url, "data:image/png;base64,NEWPIC", "a new photo replaces the old one");
   await call("POST", `/api/jobs/${j3.id}/cancel`, {}, custTok);
 
+  // ---- fastest finger first: every eligible technician sees the request, nobody is ranked, distance only gates
+  const makePlumber = async (phone: string, name: string, loc: { lat: number; lng: number }) => {
+    const t = await register(phone, "worker", name);
+    const ap = await call("POST", "/api/worker/apply", { ...form, full_name: name, next_of_kin: { name: "Kin Person", relationship: "Friend", phone: "0955000999" } }, t.token);
+    assert.equal(ap.http, 200, JSON.stringify(ap));
+    await call("POST", `/api/admin/workers/${t.user.id}/review`, { approve: true }, admin.token);
+    assert.equal((await call("POST", "/api/worker/availability", { online: true, location: loc }, t.token)).is_available, true);
+    return t;
+  };
+  const p2 = await makePlumber("0966444555", "Second Plumber", { lat: LUSAKA.lat + 0.005, lng: LUSAKA.lng }); // ~0.5 km
+  const p3 = await makePlumber("0966666777", "Far Plumber", { lat: LUSAKA.lat + 0.09, lng: LUSAKA.lng }); // ~10 km, outside the 5 km radius
+  await call("POST", "/api/worker/location", NEAR, tech.token); // keep the first plumber's location fresh (~1.1 km)
+
+  const r1 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Blocked sink", location: LUSAKA }, custTok)).job;
+  assert.equal(r1.status, "searching");
+  assert.equal(r1.notified, 2, "both plumbers in range are notified at once, the one 10 km away is not");
+  assert.ok((await call("GET", "/api/worker/state", undefined, tech.token)).offer, "plumber 1 sees it");
+  assert.ok((await call("GET", "/api/worker/state", undefined, p2.token)).offer, "plumber 2 sees it at the same time");
+  assert.equal((await call("GET", "/api/worker/state", undefined, p3.token)).offer, null, "10 km away: never offered");
+  assert.equal((await call("POST", `/api/worker/jobs/${r1.id}/accept`, { location: NEAR }, p3.token)).http, 409, "cannot grab a job outside your radius");
+  assert.equal((await call("POST", `/api/worker/jobs/${r1.id}/accept`, { location: LUSAKA }, p2.token)).http, 200, "first to accept wins");
+  const late = await call("POST", `/api/worker/jobs/${r1.id}/accept`, { location: NEAR }, tech.token);
+  assert.equal(late.http, 409);
+  assert.match(late.error, /first/, "the slower plumber is told someone else got there first");
+  assert.equal((await call("GET", "/api/worker/state", undefined, tech.token)).offer, null, "and the offer disappears for them");
+  assert.equal((await call("GET", `/api/jobs/${r1.id}`, undefined, custTok)).job.worker.name, "Second Plumber");
+  await call("POST", `/api/jobs/${r1.id}/cancel`, {}, custTok);
+
+  // a decline only removes it for that technician; when everyone in range has declined the request lapses
+  const r2 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Leaking pipe", location: LUSAKA }, custTok)).job;
+  assert.equal(r2.notified, 2);
+  await call("POST", `/api/worker/jobs/${r2.id}/decline`, {}, tech.token);
+  assert.equal((await call("GET", "/api/worker/state", undefined, tech.token)).offer, null);
+  assert.ok((await call("GET", "/api/worker/state", undefined, p2.token)).offer, "the other plumber still sees it");
+  assert.equal((await call("GET", `/api/jobs/${r2.id}`, undefined, custTok)).job.notified, 1);
+  await call("POST", `/api/worker/jobs/${r2.id}/decline`, {}, p2.token);
+  assert.equal((await call("GET", `/api/jobs/${r2.id}`, undefined, custTok)).job.status, "unmatched", "everyone in range declined");
+  const r3 = (await call("POST", `/api/jobs/${r2.id}/retry`, {}, custTok)).job;
+  assert.equal(r3.status, "searching", "searching again clears the declines");
+  await call("POST", `/api/jobs/${r2.id}/cancel`, {}, custTok);
+
+  // two technicians tap Accept in the same instant: exactly one gets the job
+  const r4 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Broken tap", location: LUSAKA }, custTok)).job;
+  const race = await Promise.all([
+    call("POST", `/api/worker/jobs/${r4.id}/accept`, { location: NEAR }, tech.token),
+    call("POST", `/api/worker/jobs/${r4.id}/accept`, { location: LUSAKA }, p2.token),
+  ]);
+  assert.deepEqual(race.map((r) => r.http).sort(), [200, 409], `exactly one winner: ${race.map((r) => r.http)}`);
+  const winner = (await call("GET", `/api/jobs/${r4.id}`, undefined, custTok)).job.worker.name;
+  assert.ok(["Real Plumber", "New Plumber", "Second Plumber"].includes(winner));
+  await call("POST", `/api/jobs/${r4.id}/cancel`, {}, custTok);
+
   const ov = await call("GET", "/api/admin/overview", undefined, admin.token);
   assert.equal(ov.stats.commission_earned, 66);
   assert.equal(ov.stats.jobs_paid, 2);

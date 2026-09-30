@@ -1,6 +1,6 @@
 # QuickFix
 
-On-demand skilled workers, Yango-style. Customers request a plumber, electrician, carpenter, painter or welder. The nearest verified technician is matched, accepts, and the customer watches them arrive live with distance and ETA. **Money sits in the technician's QuickFix wallet, and QuickFix keeps a commission on every job.**
+On-demand skilled workers, Yango-style. Customers request a plumber, electrician, carpenter, painter or welder. Every verified technician within 5 km is notified, the first to accept gets the job, and the customer watches them arrive live with distance and ETA. **Money sits in the technician's QuickFix wallet, and QuickFix keeps a commission on every job.**
 
 ## What's in the box
 
@@ -23,16 +23,17 @@ On-demand skilled workers, Yango-style. Customers request a plumber, electrician
 - Registration collects NRC, certificates, proof of address, a **profile photo** and **next of kin** (name, relationship and a phone number different from the technician's). Admins see the next of kin next to each application.
 - The profile photo uploaded at registration is the picture customers see on the technician card when a job is accepted, and the technician's own avatar. Technicians can change it from the Profile tab.
 
-### How matching works
-1. Customer requests a service, and the server finds verified technicians who are online, have that skill, sent a location in the last 90 s and are within 25 km.
-2. The closest gets a 20-second offer, and if they decline or time out it cascades to the next.
-3. On accept, their location is captured. The customer sees them move on the map with distance and ETA. Arrival is auto-detected within 60 m.
-4. `arrived -> in_progress -> completed -> paid`.
+### How matching works (first to accept wins)
+1. The customer requests a service. The server finds every technician who is verified, online (location sent in the last 90 s), free, has that trade, and is within **5 km** of the job (`MATCH_RADIUS_KM` to change it).
+2. **All of them are notified at the same time.** There is no ranking: whoever taps **Accept** first gets the job. The customer sees "Sent to N technicians nearby".
+3. Saves are compare-and-set, so if two technicians tap at once exactly one wins and the other is told someone got there first. The offer then disappears for everyone else.
+4. Declining only removes the request for that technician. If nobody in range is left, or 60 seconds pass, the customer sees "No technician available" and can search again.
+5. On accept, the technician's location is shared with the customer, who sees them move on the map with distance and ETA. Arrival is auto-detected within 60 m. Then `arrived -> in_progress -> completed -> paid`.
 
 ### Real people only (no simulation)
 Everything is live: real accounts, real technicians, real phone GPS.
 - **Sign-in:** open the app (logo splash), pick Customer or Technician, enter your phone number. A new number is asked for a name, then both new and returning numbers enter the verification code, which is **always `123456`** for now (no SMS gateway yet). The phone number is tied to the account, so signing in with it always returns the same account. Change the code with `DEMO_OTP`.
-- **Matching:** only verified technicians who are online (location sent in the last 90 s), have the trade and are within 25 km get offers, nearest first, 45 s each. If nobody is online the customer sees "No technician available".
+- **Matching:** requests go to every eligible technician within 5 km at once and the first to accept gets the job (see above). If nobody is online nearby the customer sees "No technician available".
 - **Chat and call:** once a technician accepts, both people get a message button (in-app chat, polled every 2 s) and a call button on the job card.
 - **Pre-verified technician:** set `SEED_WORKER_PHONE` and optionally `SEED_WORKER_NAME`; that person is created as a verified welder and signs in with the phone number and the demo code. Other technicians register with documents and an admin approves them.
 - **Admin:** signs in with an **email address and password only** at `/login.html?role=admin`. Set `ADMIN_EMAIL` (one or several, comma-separated) and `ADMIN_PASSWORD` (10+ characters); the account is created for you and changing the password variable rotates it. Five wrong attempts lock it for 15 minutes.
