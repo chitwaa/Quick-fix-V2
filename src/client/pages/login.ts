@@ -5,9 +5,13 @@ const isAdmin = params.get("role") === "admin";
 const wantRole = params.get("role") === "worker" ? "worker" : "customer";
 const home = (role: string) => (role === "worker" ? "worker.html" : role === "admin" ? "admin.html" : "customer.html");
 
+// Never bounce the visitor away: they may want a different account. An existing session is only offered as a link.
 const existing = getUser();
-if (existing && (existing.role === wantRole || existing.role === "admin") && !params.has("switch")) {
-  location.replace(home(existing.role));
+if (existing) {
+  const link = $<HTMLAnchorElement>("#continueAs");
+  link.href = home(existing.role);
+  link.textContent = `Continue as ${existing.full_name || existing.phone || existing.role}`;
+  link.hidden = false;
 }
 
 if (wantRole === "worker") $("#phoneTitle").textContent = "Technician sign in";
