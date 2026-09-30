@@ -668,7 +668,8 @@ export async function handle(req: Req): Promise<Res> {
     if (!match) return { status: 405, body: { error: "Method not allowed" } };
 
     // Optimistic concurrency: if another request saved first, reload and run the handler again.
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, Math.random() * 25 * attempt));
       const now = Date.now();
       const db = await loadDB();
       const needsSave = !db.seeded;
@@ -696,6 +697,9 @@ export async function handle(req: Req): Promise<Res> {
   } catch (e) {
     if (e instanceof HttpError) return { status: e.status, body: { error: e.message } };
     console.error(e);
+    if (req.path.replace(/\/+$/, "") === "/api/health") {
+      return { status: 500, body: { ok: false, store: storeMode(), error: String((e as Error).message).slice(0, 200) } };
+    }
     return { status: 500, body: { error: "Something went wrong. Please try again." } };
   }
 }

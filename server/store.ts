@@ -31,13 +31,23 @@ export const emptyDB = (): DB => ({
   seeded: false,
 });
 
-type Mode = "upstash" | "file" | "memory";
+/**
+ * Storage backends, chosen from environment variables:
+ *  - supabase: SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY (free Postgres, recommended on Vercel)
+ *  - upstash:  KV_REST_API_URL/TOKEN or UPSTASH_REDIS_REST_URL/TOKEN
+ *  - file:     local development (.data/db.json)
+ *  - memory:   tests, or Vercel with nothing configured (state is lost on cold starts)
+ */
+type Mode = "supabase" | "upstash" | "file" | "memory";
 
+const supabaseUrl = () => (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
+const supabaseKey = () => process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "";
 const upstashUrl = () => process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
 const upstashToken = () => process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
 
 export function storeMode(): Mode {
   if (process.env.QF_STORE === "memory") return "memory";
+  if (supabaseUrl() && supabaseKey()) return "supabase";
   if (upstashUrl() && upstashToken()) return "upstash";
   if (process.env.VERCEL) return "memory";
   return "file";
@@ -50,6 +60,44 @@ const FILE = path.join(process.cwd(), ".data", "db.json");
 
 /** Version each loaded snapshot was read at, for optimistic concurrency on save. */
 const versions = new WeakMap<DB, number>();
+
+/* --------------------------------------------------------------- supabase */
+
+interface SbResult {
+  status: number;
+  json: any;
+}
+
+/** Minimal PostgREST client for the single `qf_kv` table (see supabase/schema.sql). */
+async function sb(method: string, query: string, body?: unknown, prefer?: string): Promise<SbResult> {
+  const key = supabaseKey();
+  const headers: Record<string, string> = { apikey: key, "Content-Type": "application/json" };
+  // Legacy service_role keys are JWTs and go in Authorization too; new sb_secret_ keys are apikey-only.
+  if (key.startsWith("eyJ")) headers.Authorization = `Bearer ${key}`;
+  if (prefer) headers.Prefer = prefer;
+  const res = await fetch(`${supabaseUrl()}/rest/v1/qf_kv${query}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json: any = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    /* non-JSON error page */
+  }
+  return { status: res.status, json };
+}
+
+function sbError(r: SbResult): Error {
+  const detail = r.json?.message || r.json?.hint || r.json?.error || "";
+  return new Error(`Supabase ${r.status}${detail ? `: ${detail}` : ""}`);
+}
+
+const eq = (v: string) => `eq.${encodeURIComponent(v)}`;
+
+/* ---------------------------------------------------------------- upstash */
 
 async function cmd(args: (string | number)[]): Promise<any> {
   const res = await fetch(upstashUrl() as string, {
@@ -67,11 +115,19 @@ const CAS = `if (redis.call('GET', KEYS[2]) or '0') == ARGV[1] then
   redis.call('SET', KEYS[1], ARGV[2]); redis.call('SET', KEYS[2], ARGV[3]); return 1
 else return 0 end`;
 
+/* ------------------------------------------------------------- public API */
+
 export async function loadDB(): Promise<DB> {
   const mode = storeMode();
   let db: DB;
   let ver = 0;
-  if (mode === "upstash") {
+  if (mode === "supabase") {
+    const r = await sb("GET", `?key=${eq("db")}&select=value,ver`);
+    if (r.status !== 200) throw sbError(r);
+    const row = r.json?.[0];
+    db = row ? (JSON.parse(row.value) as DB) : emptyDB();
+    ver = row ? Number(row.ver) : 0;
+  } else if (mode === "upstash") {
     const [raw, v] = (await cmd(["MGET", DB_KEY, VER_KEY])) as [string | null, string | null];
     db = raw ? (JSON.parse(raw) as DB) : emptyDB();
     ver = Number(v || 0);
@@ -93,6 +149,20 @@ export async function loadDB(): Promise<DB> {
 export async function saveDB(db: DB): Promise<boolean> {
   const mode = storeMode();
   const ver = versions.get(db) ?? 0;
+  if (mode === "supabase") {
+    const value = JSON.stringify(db);
+    if (ver === 0) {
+      // First ever write: the insert fails with a unique violation if someone else got there first.
+      const r = await sb("POST", "", { key: "db", value, ver: 1 }, "return=minimal");
+      if (r.status === 409 || r.json?.code === "23505") return false;
+      if (r.status >= 300) throw sbError(r);
+      return true;
+    }
+    // Atomic compare-and-set: the row only updates if its version is still the one we read.
+    const r = await sb("PATCH", `?key=${eq("db")}&ver=eq.${ver}`, { value, ver: ver + 1, updated_at: new Date().toISOString() }, "return=representation");
+    if (r.status >= 300) throw sbError(r);
+    return Array.isArray(r.json) && r.json.length === 1;
+  }
   if (mode === "upstash") {
     const ok = await cmd(["EVAL", CAS, 2, DB_KEY, VER_KEY, String(ver), JSON.stringify(db), String(ver + 1)]);
     return ok === 1;
@@ -108,9 +178,14 @@ export async function saveDB(db: DB): Promise<boolean> {
   return true;
 }
 
-/** Verification documents live in their own keys so they never bloat the main database document. */
+/** Verification documents live in their own rows/keys so they never bloat the main database document. */
 export async function putDoc(id: string, dataUrl: string): Promise<void> {
   const mode = storeMode();
+  if (mode === "supabase") {
+    const r = await sb("POST", "?on_conflict=key", { key: `doc:${id}`, value: dataUrl, ver: 0 }, "resolution=merge-duplicates,return=minimal");
+    if (r.status >= 300) throw sbError(r);
+    return;
+  }
   if (mode === "upstash") return void (await cmd(["SET", `qf:doc:${id}`, dataUrl]));
   if (mode === "file") {
     const dir = path.join(path.dirname(FILE), "docs");
@@ -122,6 +197,11 @@ export async function putDoc(id: string, dataUrl: string): Promise<void> {
 
 export async function getDoc(id: string): Promise<string | null> {
   const mode = storeMode();
+  if (mode === "supabase") {
+    const r = await sb("GET", `?key=${eq(`doc:${id}`)}&select=value`);
+    if (r.status !== 200) throw sbError(r);
+    return r.json?.[0]?.value ?? null;
+  }
   if (mode === "upstash") return (await cmd(["GET", `qf:doc:${id}`])) as string | null;
   if (mode === "file") {
     try {

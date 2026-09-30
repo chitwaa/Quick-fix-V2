@@ -8,7 +8,8 @@
     "dev": "tsx scripts/dev.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx scripts/e2e.ts",
-    "icons": "node scripts/make-icons.mjs"
+    "icons": "node scripts/make-icons.mjs",
+    "test:supabase": "tsx scripts/e2e-supabase.ts"
   },
   "devDependencies": {
     "@types/leaflet": "^1.9.12",

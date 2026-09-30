@@ -65,19 +65,19 @@ Admin login: phone `0970000000` (any OTP shown on screen), which is auto-created
 ## Deploy to Vercel (free)
 
 1. Push this repo to GitHub, then **Vercel -> Add New Project -> import it**. Framework preset: *Other*. `vercel.json` already sets the build command (`npm run build`) and output directory (`public`).
-2. **Add storage:** Project -> *Storage* (or Marketplace) -> **Upstash Redis** (free plan) -> connect it to the project. This injects `KV_REST_API_URL` and `KV_REST_API_TOKEN` (or `UPSTASH_REDIS_REST_URL/TOKEN`), which the API picks up automatically. **Without it the API falls back to in-memory storage that resets on cold starts** (fine for a quick look, not for a demo you care about).
+2. **Add storage (Supabase, recommended):** create a free project at supabase.com, open *SQL Editor -> New query*, paste [`supabase/schema.sql`](supabase/schema.sql) and run it (creates one locked-down `qf_kv` table). Then in Vercel add `SUPABASE_URL` (Project Settings -> API, e.g. `https://xxxx.supabase.co`) and `SUPABASE_SERVICE_ROLE_KEY` (the `service_role` / secret key, **server-side only, never expose it in the browser**). Upstash Redis (`KV_REST_API_URL`/`KV_REST_API_TOKEN`) still works as an alternative; Supabase wins if both are set. **With neither, the API falls back to in-memory storage that resets on cold starts** (fine for a quick look, not for a demo you care about).
 3. **Set env vars** (Project -> Settings -> Environment Variables):
    - `SESSION_SECRET` - any long random string (signs login tokens). **Required.**
    - Optional: `COMMISSION_RATE` (default `0.15`), `ADMIN_PHONES` (comma-separated), `DEMO_MODE`, `AUTO_VERIFY_SECONDS`, `DEMO_SPEED_KMH` (simulated bots), `DRIVE_SPEED_KMH` (demo drive speed), `OTP_MODE`.
-4. Deploy. Visit `/api/health` to confirm `"store":"upstash"`.
+4. Deploy. Visit `/api/health` to confirm `"store":"supabase"` (if the database is unreachable it returns HTTP 500 with the reason).
 
 ### Notes / limits to know about
-- **No websockets on Vercel functions**, so live tracking uses 2-3 s polling. This is plenty for a demo. Upstash's free tier gives a few hundred thousand commands per month, and each poll costs 1-2, so don't leave many tabs open all day.
-- All app state is one JSON document in Redis, written with optimistic concurrency (compare-and-set + automatic retry), so concurrent requests can't overwrite each other. That is fine for a prototype. For a real launch, move to Postgres (your MySQL/ERD design in `Schema_ERD.mwb` maps onto it: `users`, `worker_profiles`, `job_requests`, `payments`, `wallet_transactions`, ...).
+- **No websockets on Vercel functions**, so live tracking uses 2-3 s polling. This is plenty for a demo. Supabase's free tier has no per-request cap, but free projects pause after a week of inactivity (resume from the dashboard). If you use Upstash instead, its free tier is a few hundred thousand commands per month and each poll costs 1-2.
+- All app state is one JSON document in a single Supabase row (or Redis key), written with optimistic concurrency (compare-and-set + automatic retry), so concurrent requests can't overwrite each other. That is fine for a prototype. For a real launch, move to Postgres (your MySQL/ERD design in `Schema_ERD.mwb` maps onto it: `users`, `worker_profiles`, `job_requests`, `payments`, `wallet_transactions`, ...).
 - **OTP is simulated.** For production set `OTP_MODE=live` and send the code with a real SMS gateway inside `POST /api/auth/request-otp` (the code is otherwise returned in the response for the demo).
 - **Real money is not moved.** Mobile-money payment is a simulated prompt; wire in MTN MoMo / Airtel Money / Lenco etc. at `POST /api/jobs/:id/pay`.
 - Map tiles come from OpenStreetMap's public tile server (desaturated with a CSS filter so the UI stands out). Fine for a project, but use a tile provider with an API key if traffic grows.
-- Verification documents are downscaled in the browser and stored as data URLs in separate Redis keys. Use object storage (e.g. Vercel Blob/S3) for production.
+- Verification documents are downscaled in the browser and stored as data URLs in separate `doc:<id>` rows. Use object storage (e.g. Vercel Blob/S3) for production.
 - Only an admin can view uploaded documents.
 
 ## Project layout
@@ -88,5 +88,6 @@ server/                 API: routes (app.ts), matching + job state machine + pay
 shared/types.ts         Types shared by the API and the browser code
 src/client/             TypeScript for each page (bundled to public/js by esbuild)
 public/                 Static HTML/CSS (styles.css = design tokens + base, app.css = app shell), icons.svg = icon sprite
-scripts/                dev server, esbuild bundler, icon generator, end-to-end test
+scripts/                dev server, esbuild bundler, icon generator, end-to-end tests (`npm test`, `npm run test:supabase` against a mock Supabase)
+supabase/schema.sql     one-time table setup for the Supabase backend
 ```

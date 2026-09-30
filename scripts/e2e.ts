@@ -1,4 +1,4 @@
-process.env.QF_STORE = "memory";
+process.env.QF_STORE ??= "memory";
 process.env.AUTO_VERIFY_SECONDS = "0";
 process.env.DEMO_SPEED_KMH = "5000";
 import { handle } from "../server/app";
@@ -19,7 +19,7 @@ async function login(phone: string, role: string, name = "") {
   return v as { token: string; user: any };
 }
 
-(async () => {
+export const done = (async () => {
   // OTP rules
   assert.equal((await call("POST", "/api/auth/request-otp", { phone: "123" })).http, 400);
   const o = await call("POST", "/api/auth/request-otp", { phone: "0955 000 111" });
