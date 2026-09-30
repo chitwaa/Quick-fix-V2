@@ -83,15 +83,10 @@ function readToken(token: string | undefined, now: number): string | undefined {
 
 export const normalizePhone = normalizeZm;
 
-const adminPhones = () =>
-  (process.env.ADMIN_PHONES || "")
-    .split(",")
-    .map((p) => normalizePhone(p.trim()))
-    .filter(Boolean);
-
 const publicUser = (u: User) => ({
   id: u.id,
   phone: u.phone,
+  email: u.email,
   full_name: u.full_name,
   role: u.role,
 });
@@ -198,8 +193,7 @@ route("POST", "/api/auth/register", (c) => {
   const name = str(c.body?.name, 60);
   if (name.length < 2) throw bad("Please enter your name");
   const wanted: Role = c.body?.role === "worker" ? "worker" : "customer";
-  const role: Role = adminPhones().includes(phone) ? "admin" : wanted;
-  const user: User = { id: uid("u"), phone, full_name: name, role, is_phone_verified: false, created_at: c.now };
+  const user: User = { id: uid("u"), phone, full_name: name, role: wanted, is_phone_verified: false, created_at: c.now };
   const code = newCode();
   setLoginCode(user, code);
   c.db.users[user.id] = user;
@@ -207,16 +201,13 @@ route("POST", "/api/auth/register", (c) => {
   return { token: signToken(user.id, c.now), user: publicUser(user), login_code: code };
 });
 
-route("POST", "/api/auth/login", (c) => {
-  const phone = normalizePhone(c.body?.phone);
-  if (!phone) throw bad("Invalid phone number");
-  const user = findByPhone(c.db, phone);
-  const wrong = () => bad("That code is not correct");
+/** Checks a secret against a user's stored hash, counting failures and locking the account after too many. */
+function checkSecret(c: Ctx, user: User | undefined, secret: string, wrong: () => Error) {
   if (!user || !user.code_hash || !user.code_salt) throw wrong();
   if (user.locked_until && user.locked_until > c.now) {
-    throw new HttpError(429, `Too many wrong codes. Try again in ${Math.ceil((user.locked_until - c.now) / 60_000)} min.`);
+    throw new HttpError(429, `Too many wrong attempts. Try again in ${Math.ceil((user.locked_until - c.now) / 60_000)} min.`);
   }
-  const given = hashCode(String(c.body?.code ?? "").trim(), user.code_salt);
+  const given = hashCode(secret, user.code_salt);
   if (!timingSafeEqual(Buffer.from(given), Buffer.from(user.code_hash))) {
     user.fail_count = (user.fail_count ?? 0) + 1;
     if (user.fail_count >= MAX_FAILS) {
@@ -231,7 +222,23 @@ route("POST", "/api/auth/login", (c) => {
     user.locked_until = undefined;
     c.dirty = true;
   }
-  return { token: signToken(user.id, c.now), user: publicUser(user) };
+}
+
+route("POST", "/api/auth/login", (c) => {
+  const phone = normalizePhone(c.body?.phone);
+  if (!phone) throw bad("Invalid phone number");
+  const user = findByPhone(c.db, phone);
+  if (user?.role === "admin") throw bad("That code is not correct");
+  checkSecret(c, user, String(c.body?.code ?? "").trim(), () => bad("That code is not correct"));
+  return { token: signToken(user!.id, c.now), user: publicUser(user!) };
+});
+
+/** Admins sign in with an email address and password only. */
+route("POST", "/api/auth/admin-login", (c) => {
+  const email = str(c.body?.email, 120).toLowerCase();
+  const user = Object.values(c.db.users).find((u) => u.role === "admin" && u.email === email);
+  checkSecret(c, user, String(c.body?.password ?? ""), () => bad("Incorrect email or password"));
+  return { token: signToken(user!.id, c.now), user: publicUser(user!) };
 });
 
 route("GET", "/api/me", (c) => {

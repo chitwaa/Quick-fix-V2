@@ -1,5 +1,6 @@
 process.env.QF_STORE ??= "memory";
-process.env.ADMIN_PHONES = "0970000000";
+process.env.ADMIN_EMAIL = "Boss@Example.com";
+process.env.ADMIN_PASSWORD = "correct horse battery";
 process.env.SEED_WORKER_PHONE = "0977123456";
 process.env.SEED_WORKER_CODE = "424242";
 process.env.SEED_WORKER_NAME = "Patrick Nkhoma";
@@ -45,8 +46,15 @@ export const done = (async () => {
 
   // a stranger to the system, and the admin, get a code too
   const stranger = await register("0966555444", "customer", "Second Customer");
-  const admin = await register("0970000000", "customer", "Boss");
+  // admins use email + password only: never a phone code, and a phone number can't register as one
+  const admin = await call("POST", "/api/auth/admin-login", { email: "boss@example.com", password: "correct horse battery" });
+  assert.equal(admin.http, 200, JSON.stringify(admin));
   assert.equal(admin.user.role, "admin");
+  assert.equal((await call("POST", "/api/auth/admin-login", { email: "boss@example.com", password: "wrong" })).http, 400);
+  assert.equal((await call("POST", "/api/auth/admin-login", { email: "nobody@example.com", password: "correct horse battery" })).http, 400);
+  assert.equal((await call("POST", "/api/auth/admin-login", { email: "lwando@example.com", password: "x" })).http, 400);
+  assert.equal((await call("POST", "/api/auth/register", { phone: "0970000000", name: "Boss", role: "admin" })).user.role, "customer", "cannot self-register as admin");
+  assert.equal((await call("GET", "/api/admin/overview", undefined, cust.token)).http, 403);
 
   // ---- the real, pre-verified welder from the environment
   const welder = await signIn("0977123456", "424242");

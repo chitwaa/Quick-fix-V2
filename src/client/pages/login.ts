@@ -1,6 +1,7 @@
 import { $, api, getUser, setSession, toast, type SessionUser } from "../lib";
 
 const params = new URLSearchParams(location.search);
+const isAdmin = params.get("role") === "admin";
 const wantRole = params.get("role") === "worker" ? "worker" : "customer";
 const home = (role: string) => (role === "worker" ? "worker.html" : role === "admin" ? "admin.html" : "customer.html");
 
@@ -15,6 +16,7 @@ const phoneForm = $<HTMLFormElement>("#phoneForm");
 const otpForm = $<HTMLFormElement>("#otpForm");
 const nameForm = $<HTMLFormElement>("#nameForm");
 const reveal = $("#codeReveal");
+const adminForm = $<HTMLFormElement>("#adminForm");
 const phoneInput = $<HTMLInputElement>("#phone");
 const boxes = Array.from(document.querySelectorAll<HTMLInputElement>("#otpBoxes input"));
 const LEN = boxes.length;
@@ -24,7 +26,7 @@ let session: { token: string; user: SessionUser } | null = null;
 let loginCode = "";
 
 function show(step: HTMLElement) {
-  [phoneForm, otpForm, nameForm, reveal].forEach((f) => (f.hidden = f !== step));
+  [phoneForm, otpForm, nameForm, reveal, adminForm].forEach((f) => (f.hidden = f !== step));
 }
 
 const pretty = (p: string) => p.replace(/^(\+260)(\d{2})(\d{3})(\d{4})$/, "$1 $2 $3 $4");
@@ -35,6 +37,28 @@ function clearBoxes() {
     b.classList.remove("filled");
   });
 }
+
+/* Admins: email + password only */
+if (isAdmin) {
+  show(adminForm);
+  $<HTMLInputElement>("#adminEmail").focus();
+}
+adminForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const err = $("#adminErr");
+  err.hidden = true;
+  try {
+    const r = await api<{ token: string; user: SessionUser }>("POST", "/auth/admin-login", {
+      email: $<HTMLInputElement>("#adminEmail").value,
+      password: $<HTMLInputElement>("#adminPass").value,
+    });
+    setSession(r.token, r.user);
+    location.href = "admin.html";
+  } catch (ex) {
+    err.textContent = (ex as Error).message;
+    err.hidden = false;
+  }
+});
 
 /* 1. phone number: decides between "sign in" and "create account" */
 phoneForm.addEventListener("submit", async (e) => {

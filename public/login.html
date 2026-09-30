@@ -22,6 +22,14 @@
   <a class="auth-back" href="index.html" aria-label="Back"><svg class="i"><use href="icons.svg#arrow-left"/></svg></a>
 
   <main class="auth">
+    <form id="adminForm" class="auth-step" hidden novalidate>
+      <h1>Admin sign in</h1>
+      <input class="form-input" id="adminEmail" type="email" autocomplete="username" placeholder="Email address" required>
+      <input class="form-input" id="adminPass" type="password" autocomplete="current-password" placeholder="Password" required>
+      <p class="err-text" id="adminErr" hidden></p>
+      <button class="btn btn-primary btn-lg" type="submit">Sign in</button>
+    </form>
+
     <form id="phoneForm" class="auth-step" novalidate>
       <h1 id="phoneTitle">Enter your phone number</h1>
       <div class="phone-field">

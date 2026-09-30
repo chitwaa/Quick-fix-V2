@@ -31,7 +31,7 @@ Everything is live: real accounts, real technicians, real phone GPS.
 - **Matching:** only verified technicians who are online (location sent in the last 90 s), have the trade and are within 25 km get offers, nearest first, 45 s each. If nobody is online the customer sees "No technician available".
 - **Chat and call:** once a technician accepts, both people get a message button (in-app chat, polled every 2 s) and a call button on the job card.
 - **Pre-verified technician:** set `SEED_WORKER_PHONE`, `SEED_WORKER_CODE` (6 digits) and optionally `SEED_WORKER_NAME` and that person is created as a verified welder who signs in with that code. Other technicians register with documents and an admin approves them.
-- **Admin:** set `ADMIN_PHONES` (comma-separated). That number becomes admin when it registers, so register it before sharing the link. There is no default admin.
+- **Admin:** signs in with an **email address and password only** at `/login.html?role=admin`. Set `ADMIN_EMAIL` (one or several, comma-separated) and `ADMIN_PASSWORD` (10+ characters); the account is created for you and changing the password variable rotates it. Five wrong attempts lock it for 15 minutes.
 
 ### Installable app (PWA)
 QuickFix installs to the home screen like a native app (Android/Chrome shows an install card, iOS Safari shows "Share, then Add to Home Screen" instructions).
@@ -59,7 +59,7 @@ npm run typecheck
 ```
 Locally, data is stored in `.data/db.json` (git-ignored). Delete it to reset.
 
-To try everything locally, run with `ADMIN_PHONES=0970000000 SEED_WORKER_PHONE=0977123456 SEED_WORKER_CODE=424242`, then register the admin number to get its code.
+To try everything locally, run with `ADMIN_EMAIL=you@example.com ADMIN_PASSWORD=some-long-password SEED_WORKER_PHONE=0977123456 SEED_WORKER_CODE=424242`, then sign in at `/login.html?role=admin`.
 
 ## Deploy to Vercel (free)
 
@@ -67,7 +67,7 @@ To try everything locally, run with `ADMIN_PHONES=0970000000 SEED_WORKER_PHONE=0
 2. **Add storage (Supabase, recommended):** create a free project at supabase.com, open *SQL Editor -> New query*, paste [`supabase/schema.sql`](supabase/schema.sql) and run it (creates one locked-down `qf_kv` table). Then in Vercel add `SUPABASE_URL` (Project Settings -> API, e.g. `https://xxxx.supabase.co`) and `SUPABASE_SERVICE_ROLE_KEY` (the `service_role` / secret key, **server-side only, never expose it in the browser**). Upstash Redis (`KV_REST_API_URL`/`KV_REST_API_TOKEN`) still works as an alternative; Supabase wins if both are set. **With neither, the API falls back to in-memory storage that resets on cold starts** (fine for a quick look, not for a demo you care about).
 3. **Set env vars** (Project -> Settings -> Environment Variables):
    - `SESSION_SECRET` - any long random string (signs login tokens). **Required.**
-   - `ADMIN_PHONES` - comma-separated admin numbers (register one to get access to the dashboard).
+   - `ADMIN_EMAIL` and `ADMIN_PASSWORD` - the admin account (email + password sign-in).
    - `SEED_WORKER_PHONE`, `SEED_WORKER_CODE`, `SEED_WORKER_NAME` - the pre-verified welder (see above).
    - Optional: `COMMISSION_RATE` (default `0.15`), `DRIVE_SPEED_KMH` (ETA estimate, default 25).
 4. Deploy. Visit `/api/health` to confirm `"store":"supabase"` (if the database is unreachable it returns HTTP 500 with the reason).

@@ -1,4 +1,4 @@
-import { randomBytes, scryptSync } from "crypto";
+import { createHmac, randomBytes, scryptSync } from "crypto";
 import type { User, Worker } from "../shared/types";
 import type { DB } from "./store";
 
@@ -30,6 +30,35 @@ function migrate(db: DB): boolean {
   delete (db as any).seeded;
   db.version = VERSION;
   return true;
+}
+
+/**
+ * Makes sure the admin account(s) exist. Configured by environment variables so the password stays out of the repo:
+ *   ADMIN_EMAIL     one address, or several separated by commas
+ *   ADMIN_PASSWORD  at least 10 characters (shared by all listed addresses; change it to rotate it)
+ */
+function ensureAdmins(db: DB, now: number): boolean {
+  const emails = (process.env.ADMIN_EMAIL || "")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e));
+  const password = process.env.ADMIN_PASSWORD || "";
+  if (!emails.length || password.length < 10) return false;
+  const fp = createHmac("sha256", process.env.SESSION_SECRET || "quickfix-dev-secret-change-me").update(password).digest("hex");
+  let changed = false;
+  for (const email of emails) {
+    let user = Object.values(db.users).find((u) => u.email === email);
+    if (user?.seed_fp === fp) continue;
+    if (!user) {
+      user = { id: `u_admin_${email.replace(/[^a-z0-9]/g, "")}`.slice(0, 40), phone: "", email, full_name: "QuickFix Admin", role: "admin", is_phone_verified: false, created_at: now };
+      db.users[user.id] = user;
+    }
+    user.role = "admin";
+    setLoginCode(user, password);
+    user.seed_fp = fp;
+    changed = true;
+  }
+  return changed;
 }
 
 /**
@@ -95,5 +124,5 @@ export function normalizeZm(input: unknown): string | undefined {
 export function ensureSeed(db: DB, now: number): boolean {
   const migrated = migrate(db);
   const welder = ensureVerifiedWelder(db, now);
-  return migrated || welder;
+  return ensureAdmins(db, now) || migrated || welder;
 }

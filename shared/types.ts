@@ -20,6 +20,8 @@ export interface LatLng {
 export interface User {
   id: string;
   phone: string;
+  /** Admins sign in with an email + password instead of a phone number. */
+  email?: string;
   full_name: string;
   role: Role;
   is_phone_verified: boolean;
@@ -29,6 +31,8 @@ export interface User {
   code_hash?: string;
   fail_count?: number;
   locked_until?: number;
+  /** Fingerprint of the ADMIN_PASSWORD the account was last seeded with, so changing the env var rotates it. */
+  seed_fp?: string;
 }
 
 export interface ChatMessage {

@@ -54,7 +54,7 @@ export function logout(to = "index.html") {
 export function requireRole(role: Role): SessionUser {
   const u = getUser();
   if (!u || u.role !== role) {
-    location.replace(`login.html?role=${role === "worker" ? "worker" : "customer"}`);
+    location.replace(`login.html?role=${role}`);
     throw new Error("redirecting");
   }
   return u;
@@ -73,7 +73,7 @@ export async function api<T = any>(method: "GET" | "POST", path: string, body?: 
   } catch {
     /* non-json */
   }
-  if (res.status === 401 && token) logout(`login.html?role=${getUser()?.role === "worker" ? "worker" : "customer"}`);
+  if (res.status === 401 && token) logout(`login.html?role=${getUser()?.role ?? "customer"}`);
   if (!res.ok) throw new Error(json.error || `Request failed (${res.status})`);
   return json as T;
 }
