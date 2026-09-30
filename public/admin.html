@@ -41,6 +41,18 @@
       </div>
     </div>
 
+    <div class="panel">
+      <h2>Admins</h2>
+      <div style="overflow-x:auto"><table class="t" id="admins"></table></div>
+      <form id="adminAdd" class="admin-add">
+        <input class="form-input" id="newAdminName" placeholder="Name" maxlength="60" required>
+        <input class="form-input" id="newAdminEmail" type="email" placeholder="Email address" autocomplete="off" required>
+        <input class="form-input" id="newAdminPass" type="text" placeholder="Password (10+ characters)" autocomplete="off" minlength="10" required>
+        <button class="btn btn-primary btn-sm" style="padding:.65rem 1rem">Add admin</button>
+      </form>
+      <p class="small mt-s" style="margin-bottom:0">Share the password with them privately. They sign in at <b>/login.html?role=admin</b> with their email and this password.</p>
+    </div>
+
     <div class="panel"><h2>Technician applications</h2><div style="overflow-x:auto"><table class="t" id="apps"></table></div></div>
     <div class="panel"><h2>Recent payments</h2><div style="overflow-x:auto"><table class="t" id="pays"></table></div></div>
   </div>

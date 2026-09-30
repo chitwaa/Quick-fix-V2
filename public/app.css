@@ -391,3 +391,6 @@ html, body { touch-action: manipulation; }
   /* iOS/Android zoom into any field with text under 16px and stay zoomed */
   input, select, textarea, .form-input, .form-select, .form-textarea, .field input, .field textarea { font-size: 16px !important; }
 }
+
+.admin-add { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 14px; align-items: center; }
+.admin-add .form-input { margin: 0; }

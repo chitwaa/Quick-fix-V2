@@ -218,6 +218,29 @@ export const done = (async () => {
   assert.ok(["Real Plumber", "New Plumber", "Second Plumber"].includes(winner));
   await call("POST", `/api/jobs/${r4.id}/cancel`, {}, custTok);
 
+  // ---- admins can add (and remove) other admins
+  const newAdmin = { name: "Second Admin", email: "Second@Example.com", password: "another long password" };
+  assert.equal((await call("POST", "/api/admin/admins", newAdmin, custTok)).http, 403, "only admins can add admins");
+  assert.equal((await call("POST", "/api/admin/admins", { ...newAdmin, password: "short" }, admin.token)).http, 400);
+  assert.equal((await call("POST", "/api/admin/admins", { ...newAdmin, email: "nope" }, admin.token)).http, 400);
+  assert.equal((await call("POST", "/api/admin/admins", newAdmin, admin.token)).http, 200);
+  assert.equal((await call("POST", "/api/admin/admins", newAdmin, admin.token)).http, 409, "duplicate email");
+  assert.equal((await call("POST", "/api/admin/admins", { ...newAdmin, email: "boss@example.com" }, admin.token)).http, 409, "cannot shadow the server-configured admin");
+  const a2 = await call("POST", "/api/auth/admin-login", { email: "second@example.com", password: "another long password" });
+  assert.equal(a2.http, 200, JSON.stringify(a2));
+  assert.equal((await call("GET", "/api/admin/overview", undefined, a2.token)).http, 200, "the new admin has full access");
+  const list = (await call("GET", "/api/admin/admins", undefined, admin.token)).admins;
+  assert.equal(list.length, 2);
+  const seeded = list.find((a: any) => a.email === "boss@example.com");
+  const added = list.find((a: any) => a.email === "second@example.com");
+  assert.equal(added.can_remove, true);
+  assert.equal(seeded.can_remove, false);
+  assert.equal((await call("POST", `/api/admin/admins/${seeded.id}/remove`, {}, a2.token)).http, 400, "server-configured admins can't be removed from the dashboard");
+  assert.equal((await call("POST", `/api/admin/admins/${added.id}/remove`, {}, a2.token)).http, 400, "can't remove yourself");
+  assert.equal((await call("POST", `/api/admin/admins/${added.id}/remove`, {}, admin.token)).http, 200);
+  assert.equal((await call("GET", "/api/admin/overview", undefined, a2.token)).http, 401, "a removed admin loses access immediately");
+  assert.equal((await call("POST", "/api/auth/admin-login", { email: "second@example.com", password: "another long password" })).http, 400);
+
   const ov = await call("GET", "/api/admin/overview", undefined, admin.token);
   assert.equal(ov.stats.commission_earned, 66);
   assert.equal(ov.stats.jobs_paid, 2);

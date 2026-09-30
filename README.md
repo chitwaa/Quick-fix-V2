@@ -9,7 +9,7 @@ On-demand skilled workers, Yango-style. Customers request a plumber, electrician
 | Logo splash, then sign in as Customer or Technician with phone number + demo code | `public/index.html`, `public/login.html` |
 | Customer: pick service, drag pin, request, live tracking, chat, call, pay through QuickFix, rate | `public/customer.html` |
 | Technician: register + upload documents, verification, go online, job offers, drive to customer, chat, wallet | `public/onboarding.html`, `public/worker.html` |
-| Admin: commission earned, money held in wallets, approve/reject technicians, view documents, change commission % | `public/admin.html` |
+| Admin: commission earned, money held in wallets, approve/reject technicians, view documents, change commission %, manage admins | `public/admin.html` |
 | API (TypeScript serverless function) | `api/index.ts` -> `server/` |
 | Frontend logic (TypeScript, bundled by esbuild) | `src/client/` |
 
@@ -36,7 +36,7 @@ Everything is live: real accounts, real technicians, real phone GPS.
 - **Matching:** requests go to every eligible technician within 5 km at once and the first to accept gets the job (see above). If nobody is online nearby the customer sees "No technician available".
 - **Chat and call:** once a technician accepts, both people get a message button (in-app chat, polled every 2 s) and a call button on the job card.
 - **Pre-verified technician:** set `SEED_WORKER_PHONE` and optionally `SEED_WORKER_NAME`; that person is created as a verified welder and signs in with the phone number and the demo code. Other technicians register with documents and an admin approves them.
-- **Admin:** signs in with an **email address and password only** at `/login.html?role=admin`. Set `ADMIN_EMAIL` (one or several, comma-separated) and `ADMIN_PASSWORD` (10+ characters); the account is created for you and changing the password variable rotates it. Five wrong attempts lock it for 15 minutes.
+- **Admin:** signs in with an **email address and password only** at `/login.html?role=admin`. Set `ADMIN_EMAIL` (one or several, comma-separated) and `ADMIN_PASSWORD` (10+ characters); the account is created for you and changing the password variable rotates it. Five wrong attempts lock it for 15 minutes. Any admin can add more admins from the dashboard (name, email, password), and remove admins that were added there. Admins set up through `ADMIN_EMAIL` can only be changed in the server settings.
 
 ### Installable app (PWA)
 QuickFix installs to the home screen like a native app (Android/Chrome shows an install card, iOS Safari shows "Share, then Add to Home Screen" instructions).

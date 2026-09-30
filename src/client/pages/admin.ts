@@ -46,6 +46,58 @@ $("#saveRate").addEventListener("click", async () => {
   }
 });
 
+interface AdminRow {
+  id: string;
+  name: string;
+  email: string;
+  added_by?: string;
+  you: boolean;
+  can_remove: boolean;
+}
+
+async function loadAdmins() {
+  const { admins } = await api<{ admins: AdminRow[] }>("GET", "/admin/admins");
+  const t = $("#admins");
+  t.innerHTML =
+    `<tr><th>Admin</th><th>Email</th><th>Added by</th><th></th></tr>` +
+    admins
+      .map(
+        (a) => `<tr><td class="strong">${esc(a.name)}${a.you ? ' <span class="chip">You</span>' : ""}</td><td>${esc(a.email)}</td>
+          <td class="muted">${a.added_by ? esc(a.added_by) : "Server setup"}</td>
+          <td>${a.can_remove ? `<button class="btn btn-danger btn-sm" data-rm="${a.id}">Remove</button>` : ""}</td></tr>`,
+      )
+      .join("");
+  t.querySelectorAll<HTMLElement>("[data-rm]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      if (!confirm("Remove this admin? They will be signed out and lose access.")) return;
+      try {
+        await api("POST", `/admin/admins/${b.dataset.rm}/remove`, {});
+        toast("Admin removed", "success");
+        await loadAdmins();
+      } catch (e) {
+        toast((e as Error).message, "error");
+      }
+    }),
+  );
+}
+
+$<HTMLFormElement>("#adminAdd").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("POST", "/admin/admins", {
+      name: $<HTMLInputElement>("#newAdminName").value,
+      email: $<HTMLInputElement>("#newAdminEmail").value,
+      password: $<HTMLInputElement>("#newAdminPass").value,
+    });
+    (e.target as HTMLFormElement).reset();
+    toast("Admin added. Share the password with them privately.", "success");
+    await loadAdmins();
+  } catch (ex) {
+    toast((ex as Error).message, "error");
+  }
+});
+void loadAdmins();
+
 async function viewDoc(id: string) {
   try {
     const { data_url } = await api<{ data_url: string }>("GET", `/admin/docs/${id}`);

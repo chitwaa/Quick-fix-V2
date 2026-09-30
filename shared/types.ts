@@ -34,6 +34,8 @@ export interface User {
   locked_until?: number;
   /** Fingerprint of the ADMIN_PASSWORD the account was last seeded with, so changing the env var rotates it. */
   seed_fp?: string;
+  /** Set on admins created from the dashboard: the admin who added them. Only these can be removed there. */
+  added_by?: string;
 }
 
 export interface ChatMessage {

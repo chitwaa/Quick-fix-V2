@@ -10,7 +10,7 @@ import type {
   WorkerDoc,
 } from "../shared/types";
 import { getDoc, loadDB, putDoc, saveDB, storeMode, type DB } from "./store";
-import { demoOtp, ensureSeed, hashCode, normalizeZm } from "./seed";
+import { demoOtp, ensureSeed, hashCode, normalizeZm, setLoginCode } from "./seed";
 import { REQUIRED_DOCS, SKILLS, skillById } from "./skills";
 import { round2 } from "./geo";
 import {
@@ -732,6 +732,53 @@ route("POST", "/api/admin/workers/:id/review", (c) => {
   }
   c.dirty = true;
   return { ok: true, status: w.verification_status };
+});
+
+/* admins: any admin can add others (email + password sign-in) */
+
+const isEmail = (e: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e);
+
+route("GET", "/api/admin/admins", (c) => {
+  const me = needUser(c, "admin");
+  const admins = Object.values(c.db.users)
+    .filter((u) => u.role === "admin")
+    .sort((a, b) => a.created_at - b.created_at)
+    .map((u) => ({
+      id: u.id,
+      name: u.full_name,
+      email: u.email ?? "",
+      added_by: u.added_by ? c.db.users[u.added_by]?.full_name || "an admin" : undefined,
+      you: u.id === me.id,
+      can_remove: !!u.added_by && u.id !== me.id,
+    }));
+  return { admins };
+});
+
+route("POST", "/api/admin/admins", (c) => {
+  const me = needUser(c, "admin");
+  const email = str(c.body?.email, 120).toLowerCase();
+  const name = str(c.body?.name, 60);
+  const password = String(c.body?.password ?? "");
+  if (name.length < 2) throw bad("Enter the new admin's name");
+  if (!isEmail(email)) throw bad("Enter a valid email address");
+  if (password.length < 10) throw bad("The password must be at least 10 characters");
+  if (Object.values(c.db.users).some((u) => u.email === email)) throw new HttpError(409, "That email is already an admin");
+  const user: User = { id: uid("u"), phone: "", email, full_name: name, role: "admin", is_phone_verified: false, created_at: c.now, added_by: me.id };
+  setLoginCode(user, password);
+  c.db.users[user.id] = user;
+  c.dirty = true;
+  return { ok: true, email, name };
+});
+
+route("POST", "/api/admin/admins/:id/remove", (c) => {
+  const me = needUser(c, "admin");
+  const target = c.db.users[c.params.id];
+  if (!target || target.role !== "admin") throw new HttpError(404, "Admin not found");
+  if (target.id === me.id) throw bad("You can't remove yourself");
+  if (!target.added_by) throw bad("This admin is set up in the server settings and can't be removed here");
+  delete c.db.users[target.id];
+  c.dirty = true;
+  return { ok: true };
 });
 
 route("POST", "/api/admin/settings", (c) => {
