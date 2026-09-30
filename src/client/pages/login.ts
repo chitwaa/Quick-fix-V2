@@ -95,6 +95,7 @@ phoneForm.addEventListener("submit", async (e) => {
     phone = r.phone;
     isNew = !r.exists;
     if (isNew) {
+      $("#signupAs").textContent = `Signing up as a ${wantRole === "worker" ? "technician" : "customer"} with ${pretty(phone)}`;
       show(nameForm);
       $<HTMLInputElement>("#fullName").focus();
     } else askCode();
