@@ -10,7 +10,7 @@ On-demand skilled workers, Yango-style. Customers request a plumber, electrician
 | Customer: pick service, drag pin, request, live tracking, pay (mobile money / cash), rate | `public/customer.html` |
 | Technician: register + upload documents, verification, go online, job offers, drive to customer, wallet | `public/onboarding.html`, `public/worker.html` |
 | Admin: commission earned, money held in wallets, approve/reject technicians, view documents, change commission % | `public/admin.html` |
-| API (TypeScript serverless function) | `api/[...path].ts` -> `server/` |
+| API (TypeScript serverless function) | `api/index.ts` -> `server/` |
 | Frontend logic (TypeScript, bundled by esbuild) | `src/client/` |
 
 ### How the money works
@@ -83,7 +83,7 @@ Admin login: phone `0970000000` (any OTP shown on screen), which is auto-created
 ## Project layout
 
 ```
-api/[...path].ts        Vercel function entry, adapts the request to server/app.ts
+api/index.ts             Vercel function entry, adapts the request to server/app.ts
 server/                 API: routes (app.ts), matching + job state machine + payments (engine.ts), storage (store.ts)
 shared/types.ts         Types shared by the API and the browser code
 src/client/             TypeScript for each page (bundled to public/js by esbuild)
