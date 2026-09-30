@@ -1,9 +1,9 @@
 /* QuickFix base design system: flat surfaces, one blue, hairline borders. */
 :root {
-  --blue: #2563eb;
-  --blue-600: #1d4ed8;
-  --blue-50: #eff5ff;
-  --blue-100: #dbe7ff;
+  --blue: #111827;
+  --blue-600: #000000;
+  --blue-50: #f3f4f6;
+  --blue-100: #e5e7eb;
   --ink: #0b1220;
   --ink-2: #4b5567;
   --ink-3: #8792a5;
@@ -108,7 +108,7 @@ strong { font-weight: 650; color: var(--ink); }
   transition: border-color var(--t), box-shadow var(--t);
 }
 .form-input::placeholder, .form-textarea::placeholder { color: var(--ink-3); }
-.form-input:focus, .form-select:focus, .form-textarea:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18); }
+.form-input:focus, .form-select:focus, .form-textarea:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(17, 24, 39, 0.14); }
 .form-input[readonly] { background: var(--surface-2); color: var(--ink-2); }
 .form-footer { margin-top: var(--space-lg); text-align: center; font-size: 0.86rem; color: var(--ink-2); }
 

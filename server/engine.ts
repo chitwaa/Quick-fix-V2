@@ -8,22 +8,17 @@ import type {
   Worker,
 } from "../shared/types";
 import type { DB } from "./store";
-import { hash01, haversineKm, lerp, offsetPoint, round2, roadKm } from "./geo";
+import { haversineKm, round2, roadKm } from "./geo";
 import { skillById } from "./skills";
 
-export const cfg = () => {
-  const demo = process.env.DEMO_MODE !== "false";
-  return {
-    demo,
-    speedKmh: Number(process.env.DEMO_SPEED_KMH ?? (demo ? 150 : 25)),
-    // Real technicians drive at a believable pace so spoken directions have time to be heard.
-    driveKmh: Number(process.env.DRIVE_SPEED_KMH ?? (demo ? 50 : 25)),
-    offerTtlMs: 20_000,
-    radiusKm: 25,
-    heartbeatMs: 90_000,
-    autoVerifySec: Number(process.env.AUTO_VERIFY_SECONDS ?? (demo ? 20 : 0)),
-  };
-};
+export const cfg = () => ({
+  /** Average road speed used to estimate arrival times. */
+  driveKmh: Number(process.env.DRIVE_SPEED_KMH ?? 25),
+  /** How long a real technician has to accept an offer before it moves to the next one. */
+  offerTtlMs: 45_000,
+  radiusKm: 25,
+  heartbeatMs: 90_000,
+});
 
 export const ACTIVE = ["accepted", "arrived", "in_progress"] as const;
 const isActive = (s: Job["status"]) => (ACTIVE as readonly string[]).includes(s);
@@ -33,26 +28,8 @@ export function activeJobFor(db: DB, workerId: string): Job | undefined {
   return Object.values(db.jobs).find((j) => j.worker_id === workerId && (isActive(j.status) || j.status === "completed"));
 }
 
-function botStart(job: Job, workerId: string): LatLng {
-  return offsetPoint(job.location, 1.2 + hash01(job.id + workerId) * 1.3, hash01(workerId + job.id) * 360);
-}
-
-function travelMs(job: Job): number {
-  const from = job.worker_start ?? job.location;
-  return Math.max(8000, (roadKm(from, job.location) / cfg().speedKmh) * 3_600_000);
-}
-
-export function workerPosition(db: DB, job: Job, now: number): LatLng | undefined {
-  if (!job.worker_id) return undefined;
-  const w = db.workers[job.worker_id];
-  if (!w) return undefined;
-  if (w.is_bot) {
-    if (!job.worker_start || !job.accepted_at) return undefined;
-    if (job.status !== "accepted") return job.location;
-    const t = Math.min(1, (now - job.accepted_at) / travelMs(job));
-    return lerp(job.worker_start, job.location, t);
-  }
-  return w.location;
+export function workerPosition(db: DB, job: Job): LatLng | undefined {
+  return job.worker_id ? db.workers[job.worker_id]?.location : undefined;
 }
 
 function pickNext(db: DB, job: Job, now: number): Worker | undefined {
@@ -62,10 +39,9 @@ function pickNext(db: DB, job: Job, now: number): Worker | undefined {
       .filter((j) => j.worker_id && (isActive(j.status) || j.status === "completed"))
       .map((j) => j.worker_id as string),
   );
-  const real = Object.values(db.workers)
+  return Object.values(db.workers)
     .filter(
       (w) =>
-        !w.is_bot &&
         w.verification_status === "verified" &&
         w.is_available &&
         w.user_id !== job.customer_id &&
@@ -81,12 +57,7 @@ function pickNext(db: DB, job: Job, now: number): Worker | undefined {
       (a, b) =>
         haversineKm(a.location as LatLng, job.location) - haversineKm(b.location as LatLng, job.location) ||
         b.average_rating - a.average_rating,
-    );
-  if (real.length) return real[0];
-  if (!c.demo) return undefined;
-  return Object.values(db.workers)
-    .filter((w) => w.is_bot && w.skill_ids.includes(job.skill_id) && !job.tried.includes(w.user_id))
-    .sort((a, b) => hash01(job.id + b.user_id) - hash01(job.id + a.user_id))[0];
+    )[0];
 }
 
 export function acceptJob(db: DB, job: Job, workerId: string, start: LatLng | undefined, at: number) {
@@ -97,14 +68,6 @@ export function acceptJob(db: DB, job: Job, workerId: string, start: LatLng | un
   job.offer = undefined;
 }
 
-function completeJob(db: DB, job: Job, at: number) {
-  job.status = "completed";
-  job.completed_at = at;
-  job.final_price = job.final_price ?? job.quoted_price;
-  const w = job.worker_id ? db.workers[job.worker_id] : undefined;
-  if (w) w.total_jobs_completed += 1;
-}
-
 /** Lazily advances a job's state machine. Returns true when the job was modified. */
 export function advanceJob(db: DB, job: Job, now: number): boolean {
   let dirty = false;
@@ -113,16 +76,6 @@ export function advanceJob(db: DB, job: Job, now: number): boolean {
   if (job.status === "searching") {
     for (let i = 0; i < 8 && job.status === "searching"; i++) {
       if (job.offer) {
-        const w = db.workers[job.offer.worker_id];
-        if (w?.is_bot) {
-          const delay = 3000 + hash01(job.id + w.user_id) * 4000;
-          if (now >= job.offer.offered_at + delay) {
-            acceptJob(db, job, w.user_id, botStart(job, w.user_id), job.offer.offered_at + delay);
-            dirty = true;
-            break;
-          }
-          return dirty;
-        }
         if (now >= job.offer.expires_at) {
           job.tried.push(job.offer.worker_id);
           job.offer = undefined;
@@ -137,7 +90,7 @@ export function advanceJob(db: DB, job: Job, now: number): boolean {
       job.offer = {
         worker_id: next.user_id,
         offered_at: now,
-        expires_at: now + (next.is_bot ? 600_000 : c.offerTtlMs),
+        expires_at: now + c.offerTtlMs,
       };
       dirty = true;
     }
@@ -146,25 +99,7 @@ export function advanceJob(db: DB, job: Job, now: number): boolean {
   const w = job.worker_id ? db.workers[job.worker_id] : undefined;
   if (!w) return dirty;
 
-  if (w.is_bot) {
-    if (job.status === "accepted" && job.accepted_at) {
-      const arrivedAt = job.accepted_at + travelMs(job);
-      if (now >= arrivedAt) {
-        job.status = "arrived";
-        job.arrived_at = arrivedAt;
-        dirty = true;
-      }
-    }
-    if (job.status === "arrived" && job.arrived_at && now >= job.arrived_at + 4000) {
-      job.status = "in_progress";
-      job.started_at = job.arrived_at + 4000;
-      dirty = true;
-    }
-    if (job.status === "in_progress" && job.started_at && now >= job.started_at + 12_000) {
-      completeJob(db, job, job.started_at + 12_000);
-      dirty = true;
-    }
-  } else if (job.status === "accepted" && w.location && haversineKm(w.location, job.location) < 0.06) {
+  if (job.status === "accepted" && w.location && haversineKm(w.location, job.location) < 0.06) {
     job.status = "arrived";
     job.arrived_at = now;
     dirty = true;
@@ -204,11 +139,12 @@ export function jobView(db: DB, job: Job, now: number, viewer: "customer" | "wor
     rating: job.rating,
     cancel_reason: job.cancel_reason,
     search_round: job.tried.length + 1,
+    chat_count: (db.messages[job.id] ?? []).filter((m) => m.from !== viewer).length,
   };
   const w = job.worker_id ? db.workers[job.worker_id] : undefined;
   const wu = job.worker_id ? db.users[job.worker_id] : undefined;
   if (w && wu) {
-    const pos = workerPosition(db, job, now);
+    const pos = workerPosition(db, job);
     const d = pos && job.status === "accepted" ? roadKm(pos, job.location) : 0;
     view.worker = {
       id: w.user_id,
@@ -218,7 +154,7 @@ export function jobView(db: DB, job: Job, now: number, viewer: "customer" | "wor
       jobs: w.total_jobs_completed,
       location: pos,
       distance_km: round2(pos ? (job.status === "accepted" ? d : 0) : 0),
-      eta_sec: pos && job.status === "accepted" ? Math.round((d / (w.is_bot ? cfg().speedKmh : cfg().driveKmh)) * 3600) : 0,
+      eta_sec: pos && job.status === "accepted" ? Math.round((d / cfg().driveKmh) * 3600) : 0,
       initials: initials(wu.full_name),
     };
   }

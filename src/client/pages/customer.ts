@@ -1,11 +1,11 @@
 import type { JobView, LatLng, Skill } from "../../../shared/types";
 import { $, api, esc, fmtDist, fmtEta, getPosition, icon, logout, money, poll, requireRole, reverseGeocode, setSheet, stars, toast } from "../lib";
 import { centerOn, fit, GlideMarker, makeMap, routeLine } from "../map";
+import { chatButton, chatReset, chatSync } from "../chat";
 
 interface Config {
   commission_rate: number;
   skills: Skill[];
-  demo_mode: boolean;
 }
 
 const user = requireRole("customer");
@@ -47,16 +47,6 @@ async function relocate(p: LatLng) {
   setAddress(await reverseGeocode(p));
 }
 
-function statusChip(j: JobView) {
-  const m: Record<string, [string, string]> = {
-    paid: ["Completed", "green"],
-    cancelled: ["Cancelled", "red"],
-    unmatched: ["No match", "amber"],
-  };
-  const [t, c] = m[j.status] || [j.status, "blue"];
-  return `<span class="chip ${c}">${t}</span>`;
-}
-
 const badge = (name: string, tone = "") => `<div class="icon-badge ${tone}">${icon(name)}</div>`;
 
 /* -------------------------------------------------------------- views */
@@ -71,66 +61,32 @@ async function showHome() {
   clearTracking();
   pin.marker.dragging?.enable();
 
+  chatReset();
   render(`
-    <h2>Hi ${esc(user.full_name.split(" ")[0])}</h2>
-    <p class="sub">What needs fixing today?</p>
-    <div class="skill-grid">
+    <div class="where">${icon("pin")}<div class="grow" style="min-width:0"><div class="small">Your location. Drag the pin to adjust.</div><div class="strong" id="addr">${esc(address)}</div></div></div>
+    <div class="svc-strip" role="list">
       ${config.skills
-        .map(
-          (s) => `<button class="skill" data-id="${s.id}" aria-label="${esc(s.name)}">
-            <span class="ic">${icon(s.icon)}</span><span class="nm">${esc(s.name)}</span><span class="pr">from ${money(s.base_price)}</span>
-          </button>`,
-        )
+        .map((s) => `<button class="svc" role="listitem" data-id="${s.id}" aria-label="${esc(s.name)}"><span class="ic">${icon(s.icon)}</span><span class="nm">${esc(s.name)}</span></button>`)
         .join("")}
-    </div>
-    <div class="loc-row mt">
-      ${icon("pin")}
-      <div class="grow"><div class="small faint">Your location. Drag the pin to adjust.</div><div class="strong" id="addr">${esc(address)}</div></div>
-    </div>
-    <div id="recent"></div>`);
-  sheet.querySelectorAll<HTMLButtonElement>(".skill").forEach((b) =>
+    </div>`);
+  sheet.querySelectorAll<HTMLButtonElement>(".svc").forEach((b) =>
     b.addEventListener("click", () => showCompose(config.skills.find((s) => s.id === b.dataset.id)!)),
   );
   centerOn(map, here);
-
-  try {
-    const { jobs } = await api<{ jobs: JobView[] }>("GET", "/jobs");
-    if (view === "home" && jobs.length) {
-      const recent = document.getElementById("recent");
-      if (recent)
-        recent.innerHTML = `<div class="label mt" style="margin-bottom:4px">Recent</div>${jobs
-          .slice(0, 3)
-          .map(
-            (j) => `<div class="hist"><span class="tile-ic">${icon(j.skill.icon)}</span>
-            <div class="grow"><div class="strong">${esc(j.skill.name)}${j.worker ? ` <span class="faint" style="font-weight:500">with ${esc(j.worker.name.split(" ")[0])}</span>` : ""}</div>
-            <div class="small faint">${new Date(j.created_at).toLocaleDateString()} · ${esc(j.address)}</div></div>
-            <div style="text-align:right"><div class="strong num">${money(j.final_price ?? j.quoted_price)}</div>${statusChip(j)}</div></div>`,
-          )
-          .join("")}`;
-    }
-  } catch {
-    /* recent list is optional */
-  }
 }
 
 async function showCompose(s: Skill) {
   view = "compose";
   skill = s;
   render(`
-    <button class="link-btn" id="back">${icon("arrow-left")} Back</button>
-    <div class="row mt-s"><span class="tile-ic">${icon(s.icon)}</span>
-      <div class="grow"><h2>${esc(s.name)}</h2><div class="small muted">${esc(s.blurb)}</div></div></div>
-    <div class="field mt"><label for="desc">What's the problem?</label>
-      <textarea id="desc" rows="3" maxlength="300" placeholder="e.g. Kitchen tap is leaking and won't stop"></textarea></div>
-    <div class="loc-row mb-s">
-      ${icon("pin")}
-      <div class="grow"><div class="small faint">Job location. Drag the pin to adjust.</div><div class="strong" id="addr">${esc(address)}</div></div>
+    <div class="row">
+      <button class="icon-btn" id="back" aria-label="Back" style="border:0;background:var(--surface-2);border-radius:50%;width:42px;height:42px">${icon("arrow-left")}</button>
+      <div class="grow"><h2>${esc(s.name)}</h2><div class="small muted" id="nearby">Checking nearby</div></div>
+      <div class="price-tag">${money(s.base_price)}</div>
     </div>
-    <div class="box row between">
-      <div><div class="small muted">Fixed callout price</div><div class="price-tag">${money(s.base_price)}</div></div>
-      <div style="text-align:right"><span class="chip green" id="nearby">Checking nearby</span><div class="small faint mt-s">Pay by mobile money or cash</div></div>
-    </div>
-    <button class="btn btn-primary btn-lg mt" id="go">Request ${esc(s.name.toLowerCase())}</button>`);
+    <div class="field mt"><textarea id="desc" rows="2" maxlength="300" aria-label="What's the problem?" placeholder="What's the problem? e.g. Gate hinge is broken"></textarea></div>
+    <div class="where" style="padding-bottom:6px">${icon("pin")}<div class="strong" id="addr">${esc(address)}</div></div>
+    <button class="btn btn-primary btn-lg" id="go">Request ${esc(s.name.toLowerCase())}</button>`);
   centerOn(map, here, map.getZoom());
   $("#back").addEventListener("click", () => void showHome());
   $("#go").addEventListener("click", () => void requestJob());
@@ -139,8 +95,7 @@ async function showCompose(s: Skill) {
     const n = await api<{ count: number }>("GET", `/nearby?skill_id=${s.id}`);
     const el = document.getElementById("nearby");
     if (el) {
-      el.textContent = n.count ? `${n.count} nearby` : "None online";
-      if (!n.count) el.className = "chip amber";
+      el.textContent = n.count ? `${n.count} online near you` : "No one online right now";
     }
   } catch {
     /* ignore */
@@ -166,6 +121,7 @@ async function requestJob() {
 }
 
 function clearTracking() {
+  chatReset();
   workerMarker?.remove();
   workerMarker = null;
   line?.remove();
@@ -202,11 +158,11 @@ function renderJob() {
 
 function techCard(j: JobView) {
   const w = j.worker!;
-  return `<div class="row">
+  return `<div class="tech">
       <div class="avatar-lg">${esc(w.initials)}</div>
-      <div class="grow"><div class="strong" style="font-size:1.02rem">${esc(w.name)}</div>
-        <div class="small muted"><span class="rating-line">${stars(w.rating)} ${w.rating.toFixed(1)}</span> · ${w.jobs} jobs · ${esc(j.skill.name)}</div></div>
-      <a class="icon-btn" href="tel:${esc(w.phone)}" aria-label="Call technician">${icon("phone")}</a>
+      <div class="grow"><div class="strong">${esc(w.name)}</div>
+        <div class="small muted">${w.rating ? `${w.rating.toFixed(1)} ★ · ` : ""}${esc(j.skill.name)}</div></div>
+      <div class="tech-actions">${chatButton()}<a class="icon-btn" href="tel:${esc(w.phone)}" aria-label="Call technician">${icon("phone")}</a></div>
     </div>`;
 }
 
@@ -217,9 +173,7 @@ function renderJobSheet(j: JobView) {
       render(`<div class="center">
         <div class="radar"><i></i><i></i><i></i><b>${icon(j.skill.icon)}</b></div>
         <h2>Finding your ${esc(j.skill.name.toLowerCase())}</h2>
-        <p class="sub">${j.search_round && j.search_round > 1 ? `Trying the next best technician (${j.search_round})` : "Matching you with the closest verified technician"}</p>
-        <div class="box" style="text-align:left"><div class="label" style="margin-bottom:4px">Your request</div><div class="strong">${esc(j.description)}</div>
-          <div class="small muted mt-s">${esc(j.address)} · <span class="num">${money(j.quoted_price)}</span></div></div>
+        <p class="sub">${esc(j.description)}</p>
         ${cancelBtn}</div>`);
       break;
     case "unmatched":
@@ -240,22 +194,18 @@ function renderJobSheet(j: JobView) {
       break;
     case "accepted":
       render(`${techCard(j)}
-        <div class="box mt"><div class="label">On the way</div>
-          <div class="eta-big mt-s" id="eta">-</div>
-          <div class="row between small muted mt-s"><span id="dist">-</span><span>${esc(j.address)}</span></div>
-          <div class="bar mt-s"><i id="bar"></i></div></div>
-        <div class="row between mt small"><span class="muted">Price</span><span class="strong num">${money(j.quoted_price)}</span></div>
+        <div class="eta-line"><div class="eta-big" id="eta">-</div><div class="small" id="dist"></div></div>
         ${cancelBtn}`);
       break;
     case "arrived":
       render(`${techCard(j)}
-        <div class="box mt center">${badge("pin")}<h2>Your technician has arrived</h2>
-        <p class="sub" style="margin:0">Meet them at your location. They'll start once you're ready.</p></div>${cancelBtn}`);
+        <div class="eta-line"><div class="eta-big">Has arrived</div></div>
+        <p class="sub" style="margin:0">Meet them at your location.</p>${cancelBtn}`);
       break;
     case "in_progress":
       render(`${techCard(j)}
-        <div class="box mt center">${badge("tools")}<h2>Work in progress</h2>
-        <p class="sub" style="margin:0">You'll pay once the job is done.</p></div>`);
+        <div class="eta-line"><div class="eta-big">Work in progress</div></div>
+        <p class="sub" style="margin:0">You'll pay once the job is done.</p>`);
       break;
     case "completed":
       renderPayment(j);
@@ -284,6 +234,7 @@ function renderJobSheet(j: JobView) {
 
 function updateLive(j: JobView) {
   const w = j.worker;
+  if (w && ["accepted", "arrived", "in_progress"].includes(j.status)) chatSync(j, w.name);
   if (w?.location && ["accepted", "arrived", "in_progress"].includes(j.status)) {
     if (!workerMarker) {
       workerMarker = new GlideMarker(map, w.location, "worker");
@@ -300,11 +251,9 @@ function updateLive(j: JobView) {
   }
   if (j.status === "accepted" && w) {
     const eta = document.getElementById("eta");
-    if (eta) eta.textContent = `Arriving in ${fmtEta(w.eta_sec || 0)}`;
+    if (eta) eta.textContent = `Arrives in ${fmtEta(w.eta_sec || 0)}`;
     const d = document.getElementById("dist");
     if (d) d.textContent = `${fmtDist(w.distance_km || 0)} away`;
-    const bar = document.getElementById("bar");
-    if (bar) bar.style.width = `${Math.max(4, Math.min(100, (1 - (w.distance_km || 0) / startDist) * 100))}%`;
   }
 }
 

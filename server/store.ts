@@ -1,13 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import type { Job, Payment, User, Worker, WalletTx } from "../shared/types";
-
-export interface OtpRecord {
-  code: string;
-  expires: number;
-  sent_at: number;
-  attempts: number;
-}
+import type { ChatMessage, Job, Payment, User, Worker, WalletTx } from "../shared/types";
 
 export interface DB {
   users: Record<string, User>;
@@ -15,9 +8,10 @@ export interface DB {
   jobs: Record<string, Job>;
   payments: Record<string, Payment>;
   walletTx: WalletTx[];
-  otps: Record<string, OtpRecord>;
+  messages: Record<string, ChatMessage[]>;
   settings: { commission_rate: number };
-  seeded: boolean;
+  /** Data-model version, see server/seed.ts. */
+  version: number;
 }
 
 export const emptyDB = (): DB => ({
@@ -26,9 +20,9 @@ export const emptyDB = (): DB => ({
   jobs: {},
   payments: {},
   walletTx: [],
-  otps: {},
+  messages: {},
   settings: { commission_rate: Number(process.env.COMMISSION_RATE ?? 0.15) },
-  seeded: false,
+  version: 0,
 });
 
 /**
@@ -141,6 +135,7 @@ export async function loadDB(): Promise<DB> {
     db = g.__qf_db ? (JSON.parse(JSON.stringify(g.__qf_db)) as DB) : emptyDB();
     ver = g.__qf_ver ?? 0;
   }
+  db.messages ??= {};
   versions.set(db, ver);
   return db;
 }

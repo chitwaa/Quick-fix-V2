@@ -6,10 +6,10 @@ On-demand skilled workers, Yango-style. Customers request a plumber, electrician
 
 | Flow | Where |
 | --- | --- |
-| Phone number + simulated OTP login (SMS pops up on screen) | `public/login.html` |
-| Customer: pick service, drag pin, request, live tracking, pay (mobile money / cash), rate | `public/customer.html` |
-| Technician: register + upload documents, verification, go online, job offers, drive to customer, wallet | `public/onboarding.html`, `public/worker.html` |
-| Admin: commission earned, money held in wallets, approve/reject technicians, view documents, change commission % | `public/admin.html` |
+| Phone number + permanent sign-in code (created once at signup) | `public/login.html` |
+| Customer: pick service, drag pin, request, live tracking, chat, call, pay (mobile money / cash), rate | `public/customer.html` |
+| Technician: register + upload documents, verification, go online, job offers, drive to customer, chat, wallet | `public/onboarding.html`, `public/worker.html` |
+| Admin: commission earned, money held in wallets, approve/reject technicians, view documents, change commission %, reset a lost sign-in code | `public/admin.html` |
 | API (TypeScript serverless function) | `api/index.ts` -> `server/` |
 | Frontend logic (TypeScript, bundled by esbuild) | `src/client/` |
 
@@ -25,14 +25,13 @@ On-demand skilled workers, Yango-style. Customers request a plumber, electrician
 3. On accept, their location is captured. The customer sees them move on the map with distance and ETA. Arrival is auto-detected within 60 m.
 4. `arrived -> in_progress -> completed -> paid`.
 
-### Demo mode (on by default)
-So the whole thing can be shown by one person with no real fleet:
-- 16 simulated technicians (2 per trade) act as fallback when no real technician is online. They accept after 3-7 s, drive to the customer, do the job and finish.
-- Technicians' GPS is simulated while driving to a job (fast, 150 km/h "demo speed") so one laptop can play both sides. Open the customer and technician apps in **two tabs or two phones**. Each tab keeps its own session.
-- Registration is auto-approved 20 s after submission (or approve it in the admin dashboard).
-- The OTP code is shown in a fake SMS notification on the login screen.
-
-Turn all of this off for a real launch with `DEMO_MODE=false` (see env vars).
+### Real people only (no simulation)
+Everything is live: real accounts, real technicians, real phone GPS.
+- **Sign-in:** enter your number. A new number is asked for a name and gets a **6-digit sign-in code, shown once**. Every later sign-in uses that same code (hashed in the database; 5 wrong tries lock the account for 15 minutes). Lost code: an admin resets it from the dashboard. There is no SMS gateway yet, so this stands in for one; the number is not verified by text.
+- **Matching:** only verified technicians who are online (location sent in the last 90 s), have the trade and are within 25 km get offers, nearest first, 45 s each. If nobody is online the customer sees "No technician available".
+- **Chat and call:** once a technician accepts, both people get a message button (in-app chat, polled every 2 s) and a call button on the job card.
+- **Pre-verified technician:** set `SEED_WORKER_PHONE`, `SEED_WORKER_CODE` (6 digits) and optionally `SEED_WORKER_NAME` and that person is created as a verified welder who signs in with that code. Other technicians register with documents and an admin approves them.
+- **Admin:** set `ADMIN_PHONES` (comma-separated). That number becomes admin when it registers, so register it before sharing the link. There is no default admin.
 
 ### Installable app (PWA)
 QuickFix installs to the home screen like a native app (Android/Chrome shows an install card, iOS Safari shows "Share, then Add to Home Screen" instructions).
@@ -48,7 +47,7 @@ When a technician taps **Accept job**, a female voice says "Welcome to Quick Fix
 - Directions come from the public OSRM demo server (OpenStreetMap road data, no key). It is fair-use only, so for a real launch self-host OSRM or use a keyed provider (OpenRouteService, Mapbox) by changing `OSRM` in `src/client/nav.ts`. If routing is unreachable the app says so and falls back to the straight line on the map.
 - Browsers only allow speech after a tap, and the Accept tap provides that. If the app is reopened mid-job the speaker button turns to "off"; tap it to re-enable.
 - The speaker button in the top bar turns voice guidance on or off (remembered on the device).
-- Demo mode: the technician's drive is simulated along the road route at `DRIVE_SPEED_KMH` (default 50) so cues arrive at a natural pace. With real GPS (`DEMO_MODE=false`) the position comes from the phone, and going off-route triggers "Recalculating".
+- The position comes from the technician's phone GPS, and going off-route triggers "Recalculating".
 
 ## Run locally
 
@@ -60,7 +59,7 @@ npm run typecheck
 ```
 Locally, data is stored in `.data/db.json` (git-ignored). Delete it to reset.
 
-Admin login: phone `0970000000` (any OTP shown on screen), which is auto-created as admin. Override with `ADMIN_PHONES`.
+To try everything locally, run with `ADMIN_PHONES=0970000000 SEED_WORKER_PHONE=0977123456 SEED_WORKER_CODE=424242`, then register the admin number to get its code.
 
 ## Deploy to Vercel (free)
 
@@ -68,13 +67,15 @@ Admin login: phone `0970000000` (any OTP shown on screen), which is auto-created
 2. **Add storage (Supabase, recommended):** create a free project at supabase.com, open *SQL Editor -> New query*, paste [`supabase/schema.sql`](supabase/schema.sql) and run it (creates one locked-down `qf_kv` table). Then in Vercel add `SUPABASE_URL` (Project Settings -> API, e.g. `https://xxxx.supabase.co`) and `SUPABASE_SERVICE_ROLE_KEY` (the `service_role` / secret key, **server-side only, never expose it in the browser**). Upstash Redis (`KV_REST_API_URL`/`KV_REST_API_TOKEN`) still works as an alternative; Supabase wins if both are set. **With neither, the API falls back to in-memory storage that resets on cold starts** (fine for a quick look, not for a demo you care about).
 3. **Set env vars** (Project -> Settings -> Environment Variables):
    - `SESSION_SECRET` - any long random string (signs login tokens). **Required.**
-   - Optional: `COMMISSION_RATE` (default `0.15`), `ADMIN_PHONES` (comma-separated), `DEMO_MODE`, `AUTO_VERIFY_SECONDS`, `DEMO_SPEED_KMH` (simulated bots), `DRIVE_SPEED_KMH` (demo drive speed), `OTP_MODE`.
+   - `ADMIN_PHONES` - comma-separated admin numbers (register one to get access to the dashboard).
+   - `SEED_WORKER_PHONE`, `SEED_WORKER_CODE`, `SEED_WORKER_NAME` - the pre-verified welder (see above).
+   - Optional: `COMMISSION_RATE` (default `0.15`), `DRIVE_SPEED_KMH` (ETA estimate, default 25).
 4. Deploy. Visit `/api/health` to confirm `"store":"supabase"` (if the database is unreachable it returns HTTP 500 with the reason).
 
 ### Notes / limits to know about
 - **No websockets on Vercel functions**, so live tracking uses 2-3 s polling. This is plenty for a demo. Supabase's free tier has no per-request cap, but free projects pause after a week of inactivity (resume from the dashboard). If you use Upstash instead, its free tier is a few hundred thousand commands per month and each poll costs 1-2.
 - All app state is one JSON document in a single Supabase row (or Redis key), written with optimistic concurrency (compare-and-set + automatic retry), so concurrent requests can't overwrite each other. That is fine for a prototype. For a real launch, move to Postgres (your MySQL/ERD design in `Schema_ERD.mwb` maps onto it: `users`, `worker_profiles`, `job_requests`, `payments`, `wallet_transactions`, ...).
-- **OTP is simulated.** For production set `OTP_MODE=live` and send the code with a real SMS gateway inside `POST /api/auth/request-otp` (the code is otherwise returned in the response for the demo).
+- **Phone numbers are not verified by SMS.** Whoever registers a number first owns it. Before a wide launch, send the code by SMS (Twilio / Africa's Talking) inside `POST /api/auth/register` instead of showing it.
 - **Real money is not moved.** Mobile-money payment is a simulated prompt; wire in MTN MoMo / Airtel Money / Lenco etc. at `POST /api/jobs/:id/pay`.
 - Map tiles come from OpenStreetMap's public tile server (desaturated with a CSS filter so the UI stands out). Fine for a project, but use a tile provider with an API key if traffic grows.
 - Verification documents are downscaled in the browser and stored as data URLs in separate `doc:<id>` rows. Use object storage (e.g. Vercel Blob/S3) for production.

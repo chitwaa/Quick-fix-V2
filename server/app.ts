@@ -1,5 +1,6 @@
-import { createHmac, randomBytes, timingSafeEqual } from "crypto";
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from "crypto";
 import type {
+  ChatMessage,
   Job,
   LatLng,
   PaymentMethod,
@@ -10,7 +11,7 @@ import type {
   WorkerDoc,
 } from "../shared/types";
 import { getDoc, loadDB, putDoc, saveDB, storeMode, type DB } from "./store";
-import { seed } from "./seed";
+import { ensureSeed, hashCode, normalizeZm, setLoginCode } from "./seed";
 import { REQUIRED_DOCS, SKILLS, skillById } from "./skills";
 import { round2 } from "./geo";
 import {
@@ -80,16 +81,10 @@ function readToken(token: string | undefined, now: number): string | undefined {
   }
 }
 
-export function normalizePhone(input: unknown): string | undefined {
-  let d = String(input ?? "").replace(/[^\d+]/g, "");
-  if (d.startsWith("+")) d = d.slice(1);
-  if (d.startsWith("260")) d = d.slice(3);
-  else if (d.startsWith("0")) d = d.slice(1);
-  return /^[79]\d{8}$/.test(d) ? `+260${d}` : undefined;
-}
+export const normalizePhone = normalizeZm;
 
 const adminPhones = () =>
-  (process.env.ADMIN_PHONES || "0970000000")
+  (process.env.ADMIN_PHONES || "")
     .split(",")
     .map((p) => normalizePhone(p.trim()))
     .filter(Boolean);
@@ -127,16 +122,6 @@ function loc(v: any): LatLng {
 }
 
 const str = (v: unknown, max = 200) => String(v ?? "").trim().slice(0, max);
-
-function refreshVerification(c: Ctx, w: Worker) {
-  const secs = cfg().autoVerifySec;
-  if (w.verification_status === "pending" && secs > 0 && w.applied_at && c.now - w.applied_at >= secs * 1000) {
-    w.verification_status = "verified";
-    w.verified_at = c.now;
-    w.docs.forEach((d) => (d.review_status = "approved"));
-    c.dirty = true;
-  }
-}
 
 function walletSummary(db: DB, w: Worker): WalletSummary {
   const pays = Object.values(db.payments).filter((p) => p.worker_id === w.user_id);
@@ -181,71 +166,72 @@ function route(method: string, pattern: string, h: Handler) {
   routes.push({ method, re, keys, h });
 }
 
-route("GET", "/api/health", (c) => ({ ok: true, store: storeMode(), demo: cfg().demo }));
+route("GET", "/api/health", (c) => ({ ok: true, store: storeMode() }));
 
-route("GET", "/api/config", (c) => {
-  const k = cfg();
-  return {
-    demo_mode: k.demo,
-    commission_rate: c.db.settings.commission_rate,
-    speed_kmh: k.speedKmh,
-    offer_ttl_sec: k.offerTtlMs / 1000,
-    auto_verify_sec: k.autoVerifySec,
-    skills: SKILLS,
-    required_docs: REQUIRED_DOCS,
-  };
-});
+route("GET", "/api/config", (c) => ({
+  commission_rate: c.db.settings.commission_rate,
+  offer_ttl_sec: cfg().offerTtlMs / 1000,
+  skills: SKILLS,
+  required_docs: REQUIRED_DOCS,
+}));
 
 /* auth */
 
-route("POST", "/api/auth/request-otp", (c) => {
+const MAX_FAILS = 5;
+const LOCK_MS = 15 * 60_000;
+const newCode = () => String(randomInt(0, 1_000_000)).padStart(6, "0");
+const findByPhone = (db: DB, phone: string) => Object.values(db.users).find((u) => u.phone === phone);
+
+/** Step 1: does this number already have an account? Decides between "enter your code" and "create account". */
+route("POST", "/api/auth/lookup", (c) => {
   const phone = normalizePhone(c.body?.phone);
   if (!phone) throw bad("Enter a valid Zambian mobile number, e.g. 097 123 4567");
-  const prev = c.db.otps[phone];
-  if (prev && c.now - prev.sent_at < 15_000) throw new HttpError(429, "Please wait a few seconds before requesting another code");
-  const code = String(Math.floor(1000 + Math.random() * 9000));
-  c.db.otps[phone] = { code, sent_at: c.now, expires: c.now + 5 * 60_000, attempts: 0 };
-  c.dirty = true;
-  const isNew = !Object.values(c.db.users).some((u) => u.phone === phone);
-  return {
-    phone,
-    is_new: isNew,
-    expires_in: 300,
-    // Simulated SMS: the code is returned so the demo works without an SMS gateway.
-    ...(process.env.OTP_MODE === "live" ? {} : { dev_otp: code }),
-  };
+  const user = findByPhone(c.db, phone);
+  return { phone, exists: !!user, name: user?.full_name.split(" ")[0] };
 });
 
-route("POST", "/api/auth/verify-otp", (c) => {
+/** New account. The login code is generated once and shown once; the same code signs the user in from then on. */
+route("POST", "/api/auth/register", (c) => {
+  const phone = normalizePhone(c.body?.phone);
+  if (!phone) throw bad("Enter a valid Zambian mobile number");
+  if (findByPhone(c.db, phone)) throw new HttpError(409, "This number already has an account. Sign in with your code.");
+  const name = str(c.body?.name, 60);
+  if (name.length < 2) throw bad("Please enter your name");
+  const wanted: Role = c.body?.role === "worker" ? "worker" : "customer";
+  const role: Role = adminPhones().includes(phone) ? "admin" : wanted;
+  const user: User = { id: uid("u"), phone, full_name: name, role, is_phone_verified: false, created_at: c.now };
+  const code = newCode();
+  setLoginCode(user, code);
+  c.db.users[user.id] = user;
+  c.dirty = true;
+  return { token: signToken(user.id, c.now), user: publicUser(user), login_code: code };
+});
+
+route("POST", "/api/auth/login", (c) => {
   const phone = normalizePhone(c.body?.phone);
   if (!phone) throw bad("Invalid phone number");
-  const rec = c.db.otps[phone];
-  if (!rec || rec.expires < c.now) throw bad("Code expired. Request a new one.");
-  if (rec.attempts >= 5) throw new HttpError(429, "Too many attempts. Request a new code.");
-  if (String(c.body?.code) !== rec.code) {
-    rec.attempts++;
+  const user = findByPhone(c.db, phone);
+  const wrong = () => bad("That code is not correct");
+  if (!user || !user.code_hash || !user.code_salt) throw wrong();
+  if (user.locked_until && user.locked_until > c.now) {
+    throw new HttpError(429, `Too many wrong codes. Try again in ${Math.ceil((user.locked_until - c.now) / 60_000)} min.`);
+  }
+  const given = hashCode(String(c.body?.code ?? "").trim(), user.code_salt);
+  if (!timingSafeEqual(Buffer.from(given), Buffer.from(user.code_hash))) {
+    user.fail_count = (user.fail_count ?? 0) + 1;
+    if (user.fail_count >= MAX_FAILS) {
+      user.locked_until = c.now + LOCK_MS;
+      user.fail_count = 0;
+    }
+    c.dirty = true; // persisted even though this request fails (see handle())
+    throw wrong();
+  }
+  if (user.fail_count || user.locked_until) {
+    user.fail_count = 0;
+    user.locked_until = undefined;
     c.dirty = true;
-    throw bad("That code is not correct");
   }
-  delete c.db.otps[phone];
-  c.dirty = true;
-  let user = Object.values(c.db.users).find((u) => u.phone === phone);
-  let isNew = false;
-  if (!user) {
-    isNew = true;
-    const wanted: Role = c.body?.role === "worker" ? "worker" : "customer";
-    const role: Role = adminPhones().includes(phone) ? "admin" : wanted;
-    user = {
-      id: uid("u"),
-      phone,
-      full_name: str(c.body?.name, 60) || (role === "admin" ? "QuickFix Admin" : ""),
-      role,
-      is_phone_verified: true,
-      created_at: c.now,
-    };
-    c.db.users[user.id] = user;
-  }
-  return { token: signToken(user.id, c.now), user: publicUser(user), is_new: isNew };
+  return { token: signToken(user.id, c.now), user: publicUser(user) };
 });
 
 route("GET", "/api/me", (c) => {
@@ -268,19 +254,11 @@ route("GET", "/api/nearby", (c) => {
   needUser(c);
   const skill = skillById(str(c.query.skill_id));
   if (!skill) throw bad("Unknown service");
-  const now = c.now;
   const k = cfg();
-  const real = Object.values(c.db.workers).filter(
-    (w) =>
-      !w.is_bot &&
-      w.is_available &&
-      w.verification_status === "verified" &&
-      w.skill_ids.includes(skill.id) &&
-      w.location_at &&
-      now - w.location_at <= k.heartbeatMs,
+  const count = Object.values(c.db.workers).filter(
+    (w) => w.is_available && w.verification_status === "verified" && w.skill_ids.includes(skill.id) && w.location_at && c.now - w.location_at <= k.heartbeatMs,
   ).length;
-  const bots = k.demo ? Object.values(c.db.workers).filter((w) => w.is_bot && w.skill_ids.includes(skill.id)).length : 0;
-  return { count: real + bots, real };
+  return { count };
 });
 
 route("POST", "/api/jobs", (c) => {
@@ -392,6 +370,39 @@ route("POST", "/api/jobs/:id/rate", (c) => {
   return { job: jobView(c.db, job, c.now, "customer") };
 });
 
+/* chat */
+
+const CHAT_STATES: Job["status"][] = ["accepted", "arrived", "in_progress", "completed"];
+
+function chatSide(c: Ctx, job: Job): "customer" | "worker" {
+  const u = needUser(c);
+  if (u.id === job.customer_id) return "customer";
+  if (u.id === job.worker_id) return "worker";
+  throw new HttpError(404, "Job not found");
+}
+
+route("GET", "/api/jobs/:id/messages", (c) => {
+  const job = getJob(c, c.params.id);
+  const me = chatSide(c, job);
+  const after = Number(c.query.after) || 0;
+  const messages = (c.db.messages[job.id] ?? []).filter((m) => m.at > after).map((m) => ({ ...m, mine: m.from === me }));
+  return { messages };
+});
+
+route("POST", "/api/jobs/:id/messages", (c) => {
+  const job = getJob(c, c.params.id);
+  const me = chatSide(c, job);
+  if (!CHAT_STATES.includes(job.status)) throw bad("Chat is available once a technician has accepted the job");
+  const text = str(c.body?.text, 500);
+  if (!text) throw bad("Write a message first");
+  const list = (c.db.messages[job.id] ??= []);
+  const msg: ChatMessage = { id: uid("m"), from: me, text, at: Math.max(c.now, (list[list.length - 1]?.at ?? 0) + 1) };
+  list.push(msg);
+  if (list.length > 200) list.splice(0, list.length - 200);
+  c.dirty = true;
+  return { message: { ...msg, mine: true } };
+});
+
 /* worker */
 
 route("POST", "/api/worker/apply", async (c) => {
@@ -441,14 +452,13 @@ route("POST", "/api/worker/apply", async (c) => {
     docs,
   };
   c.dirty = true;
-  return { ok: true, verification_status: "pending", auto_verify_sec: cfg().autoVerifySec };
+  return { ok: true, verification_status: "pending" };
 });
 
 route("GET", "/api/worker/state", (c) => {
   const u = needUser(c, "worker");
   const w = c.db.workers[u.id];
-  if (!w) return { user: publicUser(u), worker: null, config: { auto_verify_sec: cfg().autoVerifySec } };
-  refreshVerification(c, w);
+  if (!w) return { user: publicUser(u), worker: null };
   if (advanceAll(c.db, c.now)) c.dirty = true;
   const active = activeJobFor(c.db, u.id);
   const offerJob = Object.values(c.db.jobs).find((j) => j.status === "searching" && j.offer?.worker_id === u.id);
@@ -466,13 +476,12 @@ route("GET", "/api/worker/state", (c) => {
       commission: round2(today.reduce((s, p) => s + p.commission_amount, 0)),
       jobs: today.length,
     },
-    config: { auto_verify_sec: cfg().autoVerifySec, speed_kmh: cfg().speedKmh, drive_kmh: cfg().driveKmh, demo: cfg().demo, commission_rate: c.db.settings.commission_rate },
+    config: { commission_rate: c.db.settings.commission_rate },
   };
 });
 
 route("POST", "/api/worker/availability", (c) => {
   const w = needWorker(c);
-  refreshVerification(c, w);
   const online = !!c.body?.online;
   if (online) {
     if (w.verification_status !== "verified") throw new HttpError(403, "Your documents must be verified before you can go online");
@@ -580,7 +589,7 @@ route("GET", "/api/admin/overview", (c) => {
   needUser(c, "admin");
   if (advanceAll(c.db, c.now)) c.dirty = true;
   const pays = Object.values(c.db.payments);
-  const realWorkers = Object.values(c.db.workers).filter((w) => !w.is_bot);
+  const realWorkers = Object.values(c.db.workers);
   const applications = realWorkers
     .filter((w) => w.verification_status !== "none")
     .sort((a, b) => (b.applied_at ?? 0) - (a.applied_at ?? 0))
@@ -632,7 +641,7 @@ route("GET", "/api/admin/docs/:id", async (c) => {
 route("POST", "/api/admin/workers/:id/review", (c) => {
   needUser(c, "admin");
   const w = c.db.workers[c.params.id];
-  if (!w || w.is_bot) throw new HttpError(404, "Technician not found");
+  if (!w) throw new HttpError(404, "Technician not found");
   if (c.body?.approve) {
     w.verification_status = "verified";
     w.verified_at = c.now;
@@ -657,6 +666,17 @@ route("POST", "/api/admin/settings", (c) => {
   return { commission_rate: rate };
 });
 
+route("POST", "/api/admin/reset-code", (c) => {
+  needUser(c, "admin");
+  const phone = normalizePhone(c.body?.phone);
+  const user = phone ? findByPhone(c.db, phone) : undefined;
+  if (!user) throw new HttpError(404, "No account with that number");
+  const code = newCode();
+  setLoginCode(user, code);
+  c.dirty = true;
+  return { phone: user.phone, name: user.full_name, login_code: code };
+});
+
 /* ------------------------------------------------------------ dispatch */
 
 export async function handle(req: Req): Promise<Res> {
@@ -672,8 +692,7 @@ export async function handle(req: Req): Promise<Res> {
       if (attempt > 0) await new Promise((r) => setTimeout(r, Math.random() * 25 * attempt));
       const now = Date.now();
       const db = await loadDB();
-      const needsSave = !db.seeded;
-      if (needsSave) seed(db, now);
+      const needsSave = ensureSeed(db, now);
       const params: Record<string, string> = {};
       const m = match.re.exec(path)!;
       match.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1])));
@@ -690,8 +709,19 @@ export async function handle(req: Req): Promise<Res> {
         body: req.body,
         dirty: needsSave,
       };
-      const body = await match.h(ctx);
-      if (!ctx.dirty || (await saveDB(db))) return { status: 200, body };
+      let body: unknown;
+      let failure: HttpError | undefined;
+      try {
+        body = await match.h(ctx);
+      } catch (e) {
+        // A rejected request may still have changed state (e.g. counting a wrong login code), so persist it.
+        if (e instanceof HttpError && ctx.dirty) failure = e;
+        else throw e;
+      }
+      if (!ctx.dirty || (await saveDB(db))) {
+        if (failure) throw failure;
+        return { status: 200, body };
+      }
     }
     return { status: 409, body: { error: "The server is busy. Please try again." } };
   } catch (e) {

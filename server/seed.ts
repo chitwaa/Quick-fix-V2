@@ -1,56 +1,99 @@
+import { randomBytes, scryptSync } from "crypto";
 import type { User, Worker } from "../shared/types";
 import type { DB } from "./store";
 
-const BOTS: { name: string; skill: string; rating: number; jobs: number; years: number }[] = [
-  { name: "John Banda", skill: "plumber", rating: 4.9, jobs: 142, years: 9 },
-  { name: "Andrew Zulu", skill: "plumber", rating: 4.8, jobs: 96, years: 6 },
-  { name: "Michael Phiri", skill: "electrician", rating: 4.8, jobs: 118, years: 8 },
-  { name: "Joseph Tembo", skill: "electrician", rating: 4.7, jobs: 74, years: 5 },
-  { name: "Brian Mwansa", skill: "carpenter", rating: 4.7, jobs: 89, years: 7 },
-  { name: "Kelvin Mumba", skill: "carpenter", rating: 4.6, jobs: 51, years: 4 },
-  { name: "Peter Chanda", skill: "painter", rating: 4.9, jobs: 131, years: 10 },
-  { name: "Isaac Lungu", skill: "painter", rating: 4.6, jobs: 44, years: 3 },
-  { name: "David Phiri", skill: "mechanic", rating: 4.6, jobs: 102, years: 12 },
-  { name: "Moses Sakala", skill: "mechanic", rating: 4.8, jobs: 87, years: 8 },
-  { name: "Patrick Nkhoma", skill: "welder", rating: 4.7, jobs: 63, years: 6 },
-  { name: "Emmanuel Musonda", skill: "welder", rating: 4.5, jobs: 38, years: 4 },
-  { name: "Chanda Mulenga", skill: "hvac", rating: 4.8, jobs: 57, years: 7 },
-  { name: "Robert Daka", skill: "hvac", rating: 4.6, jobs: 41, years: 5 },
-  { name: "Mwiza Kabwe", skill: "it", rating: 4.9, jobs: 210, years: 6 },
-  { name: "Thandiwe Ngoma", skill: "it", rating: 4.7, jobs: 133, years: 4 },
-];
+/** Current data-model version. Bumping it runs the matching step in `migrate`. */
+const VERSION = 2;
 
-export function seed(db: DB, now: number) {
-  if (db.seeded) return;
-  BOTS.forEach((b, i) => {
-    const id = `bot_${i + 1}`;
-    const user: User = {
-      id,
-      phone: `+26097000${String(100 + i)}`,
-      full_name: b.name,
+export const hashCode = (code: string, salt: string) => scryptSync(code, salt, 32).toString("hex");
+
+export function setLoginCode(user: User, code: string) {
+  user.code_salt = randomBytes(12).toString("hex");
+  user.code_hash = hashCode(code, user.code_salt);
+  user.fail_count = 0;
+  user.locked_until = undefined;
+}
+
+/**
+ * v2 removed the simulated technicians and the SMS-popup login. Everything created before then was demo data
+ * (bots, throwaway accounts without a login code), so it is cleared once, keeping only the commission setting.
+ */
+function migrate(db: DB): boolean {
+  if (db.version >= VERSION) return false;
+  db.users = {};
+  db.workers = {};
+  db.jobs = {};
+  db.payments = {};
+  db.walletTx = [];
+  db.messages = {};
+  delete (db as any).otps;
+  delete (db as any).seeded;
+  db.version = VERSION;
+  return true;
+}
+
+/**
+ * Makes sure the real, pre-verified welder exists. Configured by environment variables so the person's phone
+ * number and login code stay out of the repository:
+ *   SEED_WORKER_PHONE  e.g. 0977123456     SEED_WORKER_CODE  6 digits     SEED_WORKER_NAME  (optional)
+ */
+function ensureVerifiedWelder(db: DB, now: number): boolean {
+  const phoneRaw = process.env.SEED_WORKER_PHONE;
+  const code = process.env.SEED_WORKER_CODE;
+  if (!phoneRaw || !/^\d{6}$/.test(code || "")) return false;
+  const phone = normalizeZm(phoneRaw);
+  if (!phone) return false;
+
+  let user = Object.values(db.users).find((u) => u.phone === phone);
+  let changed = false;
+  if (!user) {
+    user = {
+      id: "u_seed_welder",
+      phone,
+      full_name: process.env.SEED_WORKER_NAME || "Verified Welder",
       role: "worker",
       is_phone_verified: true,
       created_at: now,
     };
-    const worker: Worker = {
-      user_id: id,
-      bio: `${b.years} years of experience. Fast, tidy and reliable.`,
-      years_experience: b.years,
-      national_id_number: "000000/00/0",
-      skill_ids: [b.skill],
+    setLoginCode(user, code as string);
+    db.users[user.id] = user;
+    changed = true;
+  }
+  if (user.role !== "worker") return changed;
+  if (!db.workers[user.id]) {
+    const w: Worker = {
+      user_id: user.id,
+      bio: "Verified welder. Gates, burglar bars, frames and repairs.",
+      years_experience: 5,
+      national_id_number: "SEEDED",
+      skill_ids: ["welder"],
       base_district: "Lusaka",
       verification_status: "verified",
       verified_at: now,
-      is_available: true,
+      is_available: false,
       wallet_balance: 0,
-      average_rating: b.rating,
-      total_ratings: b.jobs,
-      total_jobs_completed: b.jobs,
-      is_bot: true,
+      average_rating: 0,
+      total_ratings: 0,
+      total_jobs_completed: 0,
       docs: [],
     };
-    db.users[id] = user;
-    db.workers[id] = worker;
-  });
-  db.seeded = true;
+    db.workers[user.id] = w;
+    changed = true;
+  }
+  return changed;
+}
+
+export function normalizeZm(input: unknown): string | undefined {
+  let d = String(input ?? "").replace(/[^\d+]/g, "");
+  if (d.startsWith("+")) d = d.slice(1);
+  if (d.startsWith("260")) d = d.slice(3);
+  else if (d.startsWith("0")) d = d.slice(1);
+  return /^[79]\d{8}$/.test(d) ? `+260${d}` : undefined;
+}
+
+/** Runs on every request. Returns true when the database was changed and needs saving. */
+export function ensureSeed(db: DB, now: number): boolean {
+  const migrated = migrate(db);
+  const welder = ensureVerifiedWelder(db, now);
+  return migrated || welder;
 }

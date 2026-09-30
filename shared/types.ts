@@ -24,6 +24,18 @@ export interface User {
   role: Role;
   is_phone_verified: boolean;
   created_at: number;
+  /** Server-only login secret: salted scrypt hash of the account's permanent code. Never sent to clients. */
+  code_salt?: string;
+  code_hash?: string;
+  fail_count?: number;
+  locked_until?: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  from: "customer" | "worker";
+  text: string;
+  at: number;
 }
 
 export interface Skill {
@@ -61,7 +73,6 @@ export interface Worker {
   average_rating: number;
   total_ratings: number;
   total_jobs_completed: number;
-  is_bot?: boolean;
   docs: WorkerDoc[];
 }
 
@@ -149,6 +160,8 @@ export interface JobView {
   rating?: number;
   cancel_reason?: string;
   search_round?: number;
+  /** Number of chat messages from the other party (the client compares it with what it has already seen). */
+  chat_count: number;
 }
 
 export interface OfferView {

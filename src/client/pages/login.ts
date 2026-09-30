@@ -9,97 +9,66 @@ if (existing && (existing.role === wantRole || existing.role === "admin") && !pa
   location.replace(home(existing.role));
 }
 
-$("#roleBadge").textContent = wantRole === "worker" ? "TECHNICIAN SIGN IN" : "CUSTOMER SIGN IN";
-if (wantRole === "worker") $("#lead").textContent = "Sign in or create your technician account. We'll text you a 4-digit code.";
+if (wantRole === "worker") $("#phoneTitle").textContent = "Technician sign in";
 
 const phoneForm = $<HTMLFormElement>("#phoneForm");
 const otpForm = $<HTMLFormElement>("#otpForm");
 const nameForm = $<HTMLFormElement>("#nameForm");
+const reveal = $("#codeReveal");
 const phoneInput = $<HTMLInputElement>("#phone");
 const boxes = Array.from(document.querySelectorAll<HTMLInputElement>("#otpBoxes input"));
-const sms = $("#sms");
+const LEN = boxes.length;
 
 let phone = "";
-let pending: { token: string; user: SessionUser } | null = null;
-let resendTimer = 0;
-let smsTimer = 0;
-let lastCode = "";
+let session: { token: string; user: SessionUser } | null = null;
+let loginCode = "";
 
-function show(form: HTMLElement) {
-  [phoneForm, otpForm, nameForm].forEach((f) => (f.hidden = f !== form));
+function show(step: HTMLElement) {
+  [phoneForm, otpForm, nameForm, reveal].forEach((f) => (f.hidden = f !== step));
 }
 
-function showSms(code: string) {
-  lastCode = code;
-  $("#smsText").textContent = `Your QuickFix code is ${code}. It expires in 5 minutes. Don't share it.`;
-  sms.classList.add("show");
-  clearTimeout(smsTimer);
-  smsTimer = window.setTimeout(() => sms.classList.remove("show"), 9000);
-}
+const pretty = (p: string) => p.replace(/^(\+260)(\d{2})(\d{3})(\d{4})$/, "$1 $2 $3 $4");
 
-sms.addEventListener("click", () => {
-  if (!lastCode) return;
-  boxes.forEach((b, i) => {
-    b.value = lastCode[i] || "";
-    b.classList.toggle("filled", !!b.value);
+function clearBoxes() {
+  boxes.forEach((b) => {
+    b.value = "";
+    b.classList.remove("filled");
   });
-  sms.classList.remove("show");
-  otpForm.requestSubmit();
-});
-
-function startResend() {
-  const btn = $<HTMLButtonElement>("#resendBtn");
-  let left = 20;
-  btn.disabled = true;
-  clearInterval(resendTimer);
-  const tick = () => {
-    btn.textContent = left > 0 ? `Resend in ${left}s` : "Resend code";
-    btn.disabled = left > 0;
-    if (left-- <= 0) clearInterval(resendTimer);
-  };
-  tick();
-  resendTimer = window.setInterval(tick, 1000);
 }
 
-async function sendCode() {
+/* 1. phone number: decides between "sign in" and "create account" */
+phoneForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
   const err = $("#phoneErr");
   err.hidden = true;
   const btn = $<HTMLButtonElement>("#sendBtn");
   btn.disabled = true;
-  btn.textContent = "Sending";
   try {
-    const r = await api<{ phone: string; is_new: boolean; dev_otp?: string }>("POST", "/auth/request-otp", { phone: phoneInput.value });
+    const r = await api<{ phone: string; exists: boolean; name?: string }>("POST", "/auth/lookup", { phone: phoneInput.value });
     phone = r.phone;
-    $("#sentTo").textContent = phone.replace(/^(\+260)(\d{2})(\d{3})(\d{4})$/, "$1 $2 $3 $4");
-    show(otpForm);
-    boxes.forEach((b) => {
-    b.value = "";
-    b.classList.remove("filled");
-  });
-    boxes[0].focus();
-    startResend();
-    if (r.dev_otp) setTimeout(() => showSms(r.dev_otp!), 900);
-    else $("#demoNote").hidden = true;
-  } catch (e) {
-    err.textContent = (e as Error).message;
+    if (r.exists) {
+      $("#codeTitle").textContent = r.name ? `Welcome back, ${r.name}` : "Enter your code";
+      clearBoxes();
+      show(otpForm);
+      boxes[0].focus();
+    } else {
+      $("#newPhone").textContent = pretty(phone);
+      show(nameForm);
+      $<HTMLInputElement>("#fullName").focus();
+    }
+  } catch (ex) {
+    err.textContent = (ex as Error).message;
     err.hidden = false;
   } finally {
     btn.disabled = false;
-    btn.textContent = "Send code";
   }
-}
-
-phoneForm.addEventListener("submit", (e) => {
-  e.preventDefault();
-  void sendCode();
 });
 
-$("#resendBtn").addEventListener("click", () => void sendCode());
-$("#changeBtn").addEventListener("click", () => {
-  sms.classList.remove("show");
-  show(phoneForm);
-});
+const back = () => show(phoneForm);
+$("#changeBtn").addEventListener("click", back);
+$("#changeBtn2").addEventListener("click", back);
 
+/* 2a. existing account: the same code every time */
 boxes.forEach((b, i) => {
   b.addEventListener("input", () => {
     b.value = b.value.replace(/\D/g, "").slice(-1);
@@ -111,14 +80,14 @@ boxes.forEach((b, i) => {
     if (e.key === "Backspace" && !b.value && boxes[i - 1]) boxes[i - 1].focus();
   });
   b.addEventListener("paste", (e) => {
-    const t = (e.clipboardData?.getData("text") || "").replace(/\D/g, "").slice(0, 4);
+    const t = (e.clipboardData?.getData("text") || "").replace(/\D/g, "").slice(0, LEN);
     if (!t) return;
     e.preventDefault();
     boxes.forEach((x, j) => {
       x.value = t[j] || "";
       x.classList.toggle("filled", !!x.value);
     });
-    if (t.length === 4) otpForm.requestSubmit();
+    if (t.length === LEN) otpForm.requestSubmit();
   });
 });
 
@@ -127,52 +96,56 @@ otpForm.addEventListener("submit", async (e) => {
   const code = boxes.map((b) => b.value).join("");
   const err = $("#otpErr");
   err.textContent = "";
-  if (code.length < 4) return void (err.textContent = "Enter all 4 digits");
+  if (code.length < LEN) return void (err.textContent = `Enter all ${LEN} digits`);
   const btn = $<HTMLButtonElement>("#verifyBtn");
   btn.disabled = true;
   try {
-    const r = await api<{ token: string; user: SessionUser; is_new: boolean }>("POST", "/auth/verify-otp", {
-      phone,
-      code,
-      role: wantRole,
-    });
-    sms.classList.remove("show");
-    if (!r.user.full_name) {
-      pending = r;
-      show(nameForm);
-      $<HTMLInputElement>("#fullName").focus();
-    } else {
-      finish(r.token, r.user);
-    }
+    const r = await api<{ token: string; user: SessionUser }>("POST", "/auth/login", { phone, code });
+    finish(r.token, r.user);
   } catch (ex) {
     err.textContent = (ex as Error).message;
-    boxes.forEach((b) => {
-    b.value = "";
-    b.classList.remove("filled");
-  });
+    clearBoxes();
     boxes[0].focus();
   } finally {
     btn.disabled = false;
   }
 });
 
+/* 2b. new account: pick a name, get a permanent code, shown once */
 nameForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!pending) return;
-  setSession(pending.token, pending.user);
+  const err = $("#nameErr");
+  err.hidden = true;
   try {
-    const r = await api<{ user: SessionUser }>("POST", "/me", { full_name: $<HTMLInputElement>("#fullName").value });
-    finish(pending.token, r.user);
+    const r = await api<{ token: string; user: SessionUser; login_code: string }>("POST", "/auth/register", {
+      phone,
+      name: $<HTMLInputElement>("#fullName").value,
+      role: wantRole,
+    });
+    session = r;
+    loginCode = r.login_code;
+    $("#revealCode").textContent = loginCode;
+    show(reveal);
   } catch (ex) {
-    toast((ex as Error).message, "error");
+    err.textContent = (ex as Error).message;
+    err.hidden = false;
   }
 });
+
+$("#copyBtn").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(loginCode);
+    toast("Code copied", "success");
+  } catch {
+    toast("Select the code and copy it", "info");
+  }
+});
+$("#savedBtn").addEventListener("click", () => session && finish(session.token, session.user));
 
 function finish(token: string, user: SessionUser) {
   setSession(token, user);
   if (user.role !== wantRole && user.role !== "admin") {
     toast(`This number is registered as a ${user.role}. Taking you to your account.`);
-  }
-  setTimeout(() => (location.href = home(user.role)), user.role !== wantRole && user.role !== "admin" ? 1400 : 0);
+    setTimeout(() => (location.href = home(user.role)), 1400);
+  } else location.href = home(user.role);
 }
-

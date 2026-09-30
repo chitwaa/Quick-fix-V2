@@ -45,6 +45,22 @@ $("#saveRate").addEventListener("click", async () => {
   }
 });
 
+$<HTMLFormElement>("#resetForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = $<HTMLInputElement>("#resetPhone");
+  try {
+    const r = await api<{ name: string; phone: string; login_code: string }>("POST", "/admin/reset-code", { phone: input.value });
+    input.value = "";
+    alert(`New sign-in code for ${r.name} (${r.phone}):
+
+${r.login_code}
+
+Share it with them privately. It is not shown again.`);
+  } catch (ex) {
+    toast((ex as Error).message, "error");
+  }
+});
+
 async function viewDoc(id: string) {
   try {
     const { data_url } = await api<{ data_url: string }>("GET", `/admin/docs/${id}`);

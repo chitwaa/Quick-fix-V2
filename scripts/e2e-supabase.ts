@@ -14,18 +14,18 @@ async function main() {
   const { storeMode } = await import("../server/store");
   assert.equal(storeMode(), "supabase", "should select the supabase backend");
 
-  const scenario = await import("./e2e"); // full scenario (OTP, verification, matching, tracking, payment, commission)
+  const scenario = await import("./e2e"); // full scenario (accounts, matching, chat, payment, commission)
   await scenario.done;
 
   const { handle } = await import("../server/app");
   const call = async (path: string, body?: unknown) => (await handle({ method: "POST", path, query: {}, body, headers: {} })) as { status: number; body: any };
 
-  // 12 simultaneous OTP requests all mutate the same database row. Every one must survive.
+  // 12 simultaneous sign-ups all mutate the same database row. Every one must survive.
   const phones = Array.from({ length: 12 }, (_, i) => `09776000${String(i).padStart(2, "0")}`);
-  const requests = await Promise.all(phones.map((phone) => call("/api/auth/request-otp", { phone })));
-  assert.ok(requests.every((r) => r.status === 200), `all requests succeed: ${requests.map((r) => r.status)}`);
-  const verified = await Promise.all(phones.map((phone, i) => call("/api/auth/verify-otp", { phone, code: requests[i].body.dev_otp, role: "customer", name: "Load Test" })));
-  assert.ok(verified.every((r) => r.status === 200), `every OTP survived concurrent writes: ${verified.map((r) => r.status)}`);
+  const made = await Promise.all(phones.map((phone) => call("/api/auth/register", { phone, name: "Load Test", role: "customer" })));
+  assert.ok(made.every((r) => r.status === 200), `all sign-ups succeed: ${made.map((r) => r.status)}`);
+  const back = await Promise.all(phones.map((phone, i) => call("/api/auth/login", { phone, code: made[i].body.login_code })));
+  assert.ok(back.every((r) => r.status === 200), `every account survived concurrent writes: ${back.map((r) => r.status)}`);
 
   console.log(`Supabase backend OK. Conflicts detected and retried: ${mock.stats.conflicts}, reads: ${mock.stats.reads}, writes: ${mock.stats.writes}`);
   mock.close();

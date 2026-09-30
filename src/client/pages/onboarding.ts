@@ -210,7 +210,7 @@ $("#regForm").addEventListener("submit", async (e) => {
       const items = uploads[d.type] || [];
       if (items.length) docs[d.type] = d.multiple ? items.map(({ name, dataUrl }) => ({ name, dataUrl })) : { name: items[0].name, dataUrl: items[0].dataUrl };
     }
-    const r = await api<{ auto_verify_sec: number }>("POST", "/worker/apply", {
+    const r = await api<{ ok: boolean }>("POST", "/worker/apply", {
       full_name: val("fullName"),
       email: val("email"),
       national_id_number: val("nrcNumber"),
@@ -233,7 +233,6 @@ $("#regForm").addEventListener("submit", async (e) => {
       });
     $("#confirmAppId").textContent = `TECH-${new Date().getFullYear()}-${user.id.slice(-5).toUpperCase()}`;
     $("#confirmScreen").hidden = false;
-    if (r.auto_verify_sec) $("#confirmScreen p").textContent = `Your application was submitted. In this demo, review completes automatically in about ${r.auto_verify_sec} seconds.`;
     window.scrollTo({ top: 0 });
   } catch (ex) {
     toast((ex as Error).message, "error");

@@ -1,6 +1,7 @@
 import type { JobView, LatLng, OfferView, WalletSummary, Worker } from "../../../shared/types";
 import { $, api, beep, esc, fmtDist, fmtEta, getPosition, haversineKm, icon, logout, money, poll, requireRole, setSheet, toast } from "../lib";
 import { centerOn, fit, GlideMarker, keepInView, makeMap, routeLine } from "../map";
+import { chatButton, chatReset, chatSync } from "../chat";
 import { fetchRoute, NavSession, speakDistance, type NavState } from "../nav";
 import { onVoiceChange, primeVoice, say, setVoiceEnabled, stopVoice, voiceBlocked, voiceEnabled, voiceSupported } from "../voice";
 
@@ -14,7 +15,7 @@ interface State {
   active_job: JobView | null;
   offer: OfferView | null;
   today: { earnings: number; commission: number; jobs: number };
-  config: { auto_verify_sec: number; speed_kmh: number; drive_kmh: number; demo: boolean; commission_rate: number };
+  config: { commission_rate: number };
 }
 
 const user = requireRole("worker");
@@ -38,14 +39,12 @@ let tab: "work" | "earnings" | "profile" = "work";
 let renderKey = "";
 let offerShown = "";
 let offerTimer = 0;
-let simTimer = 0;
 let heartbeat = 0;
 let lastJobId = "";
 let lastStatus = "";
 let startDist = 0;
 let fitted = false;
 let clockOffset = 0;
-let countdown = 0;
 let centered = false;
 
 const render = (html: string) => setSheet(sheet, html);
@@ -57,7 +56,6 @@ function watchGps() {
   if (!realGps || !("geolocation" in navigator)) return;
   navigator.geolocation.watchPosition(
     (p) => {
-      if (state?.config.demo && state.active_job?.status === "accepted") return;
       myPos = { lat: p.coords.latitude, lng: p.coords.longitude };
       me.moveTo(myPos, 800);
       onPosition();
@@ -78,7 +76,6 @@ function startHeartbeat() {
 
 let nav: NavSession | null = null;
 let navJobId = "";
-let simMeters = 0;
 let banner: HTMLElement | null = null;
 let bannerIcon = "";
 let rerouting = false;
@@ -118,7 +115,7 @@ function paintBanner(s: NavState | null) {
   b.querySelector(".nav-road")!.textContent = next.text;
 }
 
-/** Called whenever the technician's position changes (simulated drive or real GPS). */
+/** Called whenever the technician's real GPS position changes. */
 function onPosition() {
   if (!nav) return;
   const s = nav.update(myPos);
@@ -130,13 +127,11 @@ function onPosition() {
 async function startNavigation(job: JobView) {
   if (navJobId === job.id) return;
   navJobId = job.id;
-  simMeters = 0;
   bannerIcon = "";
   const route = await fetchRoute(myPos, job.location);
   if (navJobId !== job.id) return;
   if (route) {
     nav = new NavSession(route, (t, urgent) => void say(t, { interrupt: urgent }), () => void reroute(job));
-    if (state.config.demo) myPos = nav.pointAt(0);
     me.moveTo(myPos, 400);
     ensureBanner().classList.add("show");
     line?.setLatLngs(latlngs(nav.remainingPath(myPos)));
@@ -147,7 +142,6 @@ async function startNavigation(job: JobView) {
   } else {
     void say("I couldn't load road directions. Follow the line on the map.");
   }
-  beginMovement(job);
 }
 
 async function reroute(job: JobView) {
@@ -158,39 +152,12 @@ async function reroute(job: JobView) {
   rerouting = false;
   if (!route || navJobId !== job.id) return;
   nav = new NavSession(route, (t, urgent) => void say(t, { interrupt: urgent }), () => void reroute(job));
-  simMeters = 0;
   bannerIcon = "";
   onPosition();
   void say(`${nav.departText}.`);
 }
 
-/** Demo mode: drive along the road route at a realistic pace. With real GPS the position comes from the device. */
-function beginMovement(job: JobView) {
-  clearInterval(simTimer);
-  if (!state.config.demo) return;
-  const metresPerTick = ((state.config.drive_kmh * 1000) / 3600) * 2;
-  simTimer = window.setInterval(async () => {
-    if (nav) {
-      simMeters += metresPerTick;
-      myPos = simMeters >= nav.total ? { ...job.location } : nav.pointAt(simMeters);
-    } else {
-      const d = haversineKm(myPos, job.location) * 1000;
-      const t = d <= metresPerTick ? 1 : metresPerTick / d;
-      myPos = { lat: myPos.lat + (job.location.lat - myPos.lat) * t, lng: myPos.lng + (job.location.lng - myPos.lng) * t };
-    }
-    me.moveTo(myPos, 1900);
-    onPosition();
-    try {
-      await api("POST", "/worker/location", myPos);
-    } catch {
-      /* next tick */
-    }
-    if (haversineKm(myPos, job.location) < 0.005) clearInterval(simTimer);
-  }, 2000);
-}
-
 function stopNavigation(opts: { keepVoice?: boolean } = {}) {
-  clearInterval(simTimer);
   nav = null;
   navJobId = "";
   rerouting = false;
@@ -283,7 +250,6 @@ function paintView() {
 
   if (key !== renderKey) {
     renderKey = key;
-    clearInterval(countdown);
     if (!w) return viewApply();
     if (w.verification_status === "pending") return viewPending(w);
     if (w.verification_status === "rejected") return viewRejected(w);
@@ -322,18 +288,10 @@ function viewApply() {
 }
 
 function viewPending(w: ClientWorker) {
-  const secs = state.config.auto_verify_sec;
-  const left = () => Math.max(0, Math.ceil(((w.applied_at ?? 0) + secs * 1000 - (Date.now() + clockOffset)) / 1000));
   const chip = (s: string) => (s === "approved" ? `<span class="chip green">${icon("check")} Approved</span>` : s === "rejected" ? `<span class="chip red">Rejected</span>` : `<span class="chip amber">In review</span>`);
   render(`<div class="center"><div class="spinner"></div><h2>Verifying your documents</h2>
-    <p class="sub">${secs ? `Demo review completes in <b class="num" id="cd">${left()}</b> seconds.` : "Our team usually reviews within 24 hours. We'll unlock your account once you're approved."}</p></div>
-    <div class="box line">${w.docs.map((d) => `<div class="doc-row"><span>${esc(d.label)}</span>${chip(d.review_status)}</div>`).join("")}</div>
-    <p class="small faint center mt">You can leave this page. Your account unlocks as soon as you're approved.</p>`);
-  if (secs)
-    countdown = window.setInterval(() => {
-      const el = document.getElementById("cd");
-      if (el) el.textContent = String(left());
-    }, 1000);
+    <p class="sub">Our team usually reviews within 24 hours. Your account unlocks as soon as you're approved.</p></div>
+    <div class="box line">${w.docs.map((d) => `<div class="doc-row"><span>${esc(d.label)}</span>${chip(d.review_status)}</div>`).join("")}</div>`);
 }
 
 function viewRejected(w: ClientWorker) {
@@ -358,7 +316,7 @@ function viewWork(w: ClientWorker) {
       <div class="stat"><b>${t.jobs}</b><span>Jobs today</span></div>
       <div class="stat"><b>${w.average_rating ? w.average_rating.toFixed(1) : "New"}</b><span>Rating</span></div>
     </div>
-    <p class="small faint">QuickFix keeps a ${Math.round(state.config.commission_rate * 100)}% commission on each job. The rest goes straight into your wallet.</p>`);
+`);
   bindTabs();
   document.getElementById("goOnline")?.addEventListener("click", () => {
     toggle.checked = true;
@@ -425,22 +383,21 @@ const navLink = (l: LatLng) => `https://www.google.com/maps/dir/?api=1&destinati
 function viewJob(job: JobView) {
   const earn = job.quoted_price * (1 - job.commission_rate);
   const cust = job.customer;
-  const head = `<div class="row"><span class="tile-ic">${icon(job.skill.icon)}</span>
-    <div class="grow"><div class="strong" style="font-size:1.02rem">${esc(cust?.name || "Customer")}</div>
+  const head = `<div class="tech"><span class="tile-ic">${icon(job.skill.icon)}</span>
+    <div class="grow"><div class="strong">${esc(cust?.name || "Customer")}</div>
     <div class="small muted">${esc(job.skill.name)} · ${esc(job.address)}</div></div>
-    ${cust ? `<a class="icon-btn" href="tel:${esc(cust.phone)}" aria-label="Call customer">${icon("phone")}</a>` : ""}</div>
-    <div class="box mt small"><span class="muted">Problem:</span> ${esc(job.description)}</div>`;
-  const price = `<div class="row between mt small"><span class="muted">Job price <span class="num">${money(job.quoted_price)}</span>. You earn</span><span class="strong num" style="color:var(--green)">${money(earn)}</span></div>`;
+    <div class="tech-actions">${chatButton()}${cust ? `<a class="icon-btn" href="tel:${esc(cust.phone)}" aria-label="Call customer">${icon("phone")}</a>` : ""}</div></div>
+    <p class="small mt-s" style="color:var(--ink-2)">${esc(job.description)}</p>`;
+  const price = `<div class="row between mt small"><span class="muted">You earn</span><span class="strong num" style="color:var(--green)">${money(earn)}</span></div>`;
 
   if (job.status === "accepted") {
     render(`${head}
-      <div class="box line mt"><div class="label">Heading to customer</div><div class="eta-big mt-s" id="eta">-</div>
-        <div class="row between small muted mt-s"><span id="dist">-</span><a href="${navLink(job.location)}" target="_blank" rel="noopener" class="row" style="gap:4px">Open in Maps ${icon("arrow-up-right")}</a></div>
-        <div class="bar mt-s"><i id="bar"></i></div></div>${price}
-      <button class="btn btn-primary btn-lg mt" id="arrived">I've arrived</button>`);
+      <div class="eta-line"><div class="eta-big" id="eta">-</div><div class="small" id="dist"></div></div>${price}
+      <a href="${navLink(job.location)}" target="_blank" rel="noopener" class="btn btn-secondary btn-lg mt">Open in Maps</a>
+      <button class="btn btn-primary btn-lg mt-s" id="arrived">I've arrived</button>`);
     $("#arrived").addEventListener("click", () => action(job, "arrived"));
   } else if (job.status === "arrived") {
-    render(`${head}<div class="box line mt center">${badge("pin")}<h2>You've arrived</h2><p class="sub" style="margin:0">Confirm the problem with the customer, then start.</p></div>${price}
+    render(`${head}${price}
       <button class="btn btn-green btn-lg mt" id="start">Start job</button>`);
     $("#start").addEventListener("click", () => action(job, "start"));
   } else if (job.status === "in_progress") {
@@ -462,6 +419,7 @@ function viewJob(job: JobView) {
     render(`${head}<div class="center mt"><div class="spinner"></div><h2>Waiting for payment</h2>
       <p class="sub">${esc(cust?.name.split(" ")[0] || "The customer")} is paying <span class="num">${money(job.final_price ?? job.quoted_price)}</span>.</p></div>`);
   }
+  chatSync(job, cust?.name || "Customer");
   syncJobMap(job);
 }
 
@@ -491,18 +449,18 @@ function syncJobMap(job: JobView) {
 function liveUpdate() {
   const job = state.active_job;
   if (!job) return;
+  chatSync(job, job.customer?.name || "Customer");
   if (!nav) line?.setLatLngs([[myPos.lat, myPos.lng], [job.location.lat, job.location.lng]]);
   if (job.status === "accepted" && job.worker) {
     const eta = document.getElementById("eta");
-    if (eta) eta.textContent = `${fmtEta(job.worker.eta_sec || 0)} to customer`;
+    if (eta) eta.textContent = `${fmtEta(job.worker.eta_sec || 0)} away`;
     const d = document.getElementById("dist");
     if (d) d.textContent = `${fmtDist(job.worker.distance_km || 0)} away`;
-    const bar = document.getElementById("bar");
-    if (bar) bar.style.width = `${Math.max(4, Math.min(100, (1 - (job.worker.distance_km || 0) / startDist) * 100))}%`;
   }
 }
 
 function clearJobMap() {
+  chatReset();
   custPin?.remove();
   custPin = null;
   line?.remove();
