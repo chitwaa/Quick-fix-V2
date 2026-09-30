@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "QuickFix",
+  "short_name": "QuickFix",
+  "description": "Book a verified technician and follow them to your door, or earn as a technician.",
+  "start_url": "/launch",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f5f7fa",
+  "theme_color": "#ffffff",
+  "lang": "en",
+  "categories": ["business", "utilities", "lifestyle"],
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    {
+      "name": "Book a technician",
+      "short_name": "Book",
+      "url": "/login?role=customer",
+      "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Technician app",
+      "short_name": "Technician",
+      "url": "/login?role=worker",
+      "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

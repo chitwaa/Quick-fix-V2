@@ -1,0 +1,175 @@
+export type Role = "customer" | "worker" | "admin";
+export type VerificationStatus = "none" | "pending" | "verified" | "rejected";
+export type DocReviewStatus = "pending" | "approved" | "rejected";
+export type JobStatus =
+  | "searching"
+  | "accepted"
+  | "arrived"
+  | "in_progress"
+  | "completed"
+  | "paid"
+  | "cancelled"
+  | "unmatched";
+export type PaymentMethod = "mobile_money" | "cash";
+
+export interface LatLng {
+  lat: number;
+  lng: number;
+}
+
+export interface User {
+  id: string;
+  phone: string;
+  full_name: string;
+  role: Role;
+  is_phone_verified: boolean;
+  created_at: number;
+}
+
+export interface Skill {
+  id: string;
+  name: string;
+  icon: string;
+  base_price: number;
+  blurb: string;
+}
+
+export interface WorkerDoc {
+  id: string;
+  type: string;
+  label: string;
+  review_status: DocReviewStatus;
+  rejection_reason?: string;
+  submitted_at: number;
+}
+
+export interface Worker {
+  user_id: string;
+  bio: string;
+  years_experience: number;
+  national_id_number: string;
+  skill_ids: string[];
+  base_district: string;
+  verification_status: VerificationStatus;
+  rejection_reason?: string;
+  applied_at?: number;
+  verified_at?: number;
+  is_available: boolean;
+  location?: LatLng;
+  location_at?: number;
+  wallet_balance: number;
+  average_rating: number;
+  total_ratings: number;
+  total_jobs_completed: number;
+  is_bot?: boolean;
+  docs: WorkerDoc[];
+}
+
+export interface Offer {
+  worker_id: string;
+  offered_at: number;
+  expires_at: number;
+}
+
+export interface Job {
+  id: string;
+  customer_id: string;
+  worker_id?: string;
+  skill_id: string;
+  description: string;
+  address: string;
+  location: LatLng;
+  status: JobStatus;
+  quoted_price: number;
+  final_price?: number;
+  commission_rate_applied: number;
+  offer?: Offer;
+  tried: string[];
+  created_at: number;
+  accepted_at?: number;
+  arrived_at?: number;
+  started_at?: number;
+  completed_at?: number;
+  cancelled_at?: number;
+  cancel_reason?: string;
+  worker_start?: LatLng;
+  rating?: number;
+  review?: string;
+  payment_id?: string;
+}
+
+export interface Payment {
+  id: string;
+  job_id: string;
+  worker_id: string;
+  total_amount: number;
+  commission_amount: number;
+  worker_payout_amount: number;
+  payment_method: PaymentMethod;
+  provider?: string;
+  transaction_reference: string;
+  paid_at: number;
+}
+
+export interface WalletTx {
+  id: string;
+  worker_id: string;
+  type: "earning" | "commission_debit";
+  amount: number;
+  balance_after: number;
+  job_id: string;
+  description: string;
+  created_at: number;
+}
+
+export interface JobView {
+  id: string;
+  status: JobStatus;
+  skill: Skill;
+  description: string;
+  address: string;
+  location: LatLng;
+  quoted_price: number;
+  final_price?: number;
+  commission_rate: number;
+  created_at: number;
+  worker?: {
+    id: string;
+    name: string;
+    phone: string;
+    rating: number;
+    jobs: number;
+    location?: LatLng;
+    distance_km?: number;
+    eta_sec?: number;
+    initials: string;
+  };
+  customer?: { name: string; phone: string };
+  payment?: Payment;
+  rating?: number;
+  cancel_reason?: string;
+  search_round?: number;
+}
+
+export interface OfferView {
+  job_id: string;
+  skill: Skill;
+  description: string;
+  address: string;
+  location: LatLng;
+  distance_km: number;
+  eta_sec: number;
+  price: number;
+  commission_rate: number;
+  net_earnings: number;
+  expires_at: number;
+  customer_first_name: string;
+}
+
+export interface WalletSummary {
+  balance: number;
+  total_earned: number;
+  total_commission: number;
+  jobs_paid: number;
+  transactions: WalletTx[];
+}

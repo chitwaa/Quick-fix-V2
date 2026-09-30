@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="QuickFix">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>Earn as a technician | QuickFix</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="app.css">
+  <style>
+    .lead-list { display: flex; flex-direction: column; gap: 4px; margin: 28px 0; text-align: left; }
+    .lead-item { display: flex; gap: 14px; padding: 16px 0; border-top: 1px solid var(--line); }
+    .lead-item:first-child { border-top: 0; }
+    .lead-item p { margin-top: 2px; }
+  </style>
+</head>
+<body class="doc-body">
+  <header class="site-header">
+    <div class="inner">
+      <a class="logo" href="index.html"><span class="logo-mark"><svg class="i" aria-hidden="true"><use href="icons.svg#wrench"/></svg></span>QuickFix</a>
+      <a href="index.html" class="back-link" style="margin:0"><svg class="i"><use href="icons.svg#arrow-left"/></svg> Back</a>
+    </div>
+  </header>
+
+  <main class="main-content">
+    <div class="container-sm" style="max-width:520px">
+      <span class="badge badge-primary mb-md">FOR TECHNICIANS</span>
+      <h1 class="mb-sm">Turn your skills into steady work.</h1>
+      <p>Join QuickFix, get verified once, and receive job requests from customers near you.</p>
+
+      <div class="lead-list">
+        <div class="lead-item">
+          <span class="tile-ic"><svg class="i"><use href="icons.svg#smartphone"/></svg></span>
+          <div><h3>Sign up with your phone</h3><p>Verify your number with a one-time code, then upload your ID and certificates.</p></div>
+        </div>
+        <div class="lead-item">
+          <span class="tile-ic"><svg class="i"><use href="icons.svg#radio"/></svg></span>
+          <div><h3>Go online when you're ready</h3><p>Once verified, switch on availability and get matched with nearby jobs.</p></div>
+        </div>
+        <div class="lead-item">
+          <span class="tile-ic"><svg class="i"><use href="icons.svg#wallet"/></svg></span>
+          <div><h3>Get paid into your wallet</h3><p>Accept a job, drive to the customer and finish the work. Your earnings land in your QuickFix wallet minus a small commission.</p></div>
+        </div>
+      </div>
+
+      <div class="stack">
+        <a href="login.html?role=worker" class="btn btn-primary btn-full" style="padding:.95rem">Sign up with your phone number</a>
+        <a href="index.html" class="btn btn-secondary btn-full">Back to QuickFix</a>
+      </div>
+      <div class="form-footer">Already a technician on QuickFix? <a href="login.html?role=worker">Sign in</a></div>
+    </div>
+  </main>
+
+  <footer class="footer"><p>&copy; 2026 QuickFix. Connecting customers with skilled technicians.</p></footer>
+  <script src="js/pwa.js" defer></script>
+</body>
+</html>

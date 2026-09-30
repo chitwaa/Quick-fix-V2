@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="QuickFix">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>Admin | QuickFix</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="doc-body">
+  <header class="site-header">
+    <div class="inner">
+      <a class="logo" href="admin.html"><span class="logo-mark"><svg class="i" aria-hidden="true"><use href="icons.svg#wrench"/></svg></span>QuickFix <span class="chip blue" style="margin-left:2px">Admin</span></a>
+      <button class="btn btn-secondary" id="out" style="padding:.5rem .9rem;font-size:.84rem"><svg class="i"><use href="icons.svg#log-out"/></svg> Sign out</button>
+    </div>
+  </header>
+
+  <div class="admin-wrap">
+    <h1 style="font-size:1.6rem">Overview</h1>
+    <p class="small" style="margin-top:2px">Platform revenue, technician verification and wallet balances.</p>
+
+    <div class="kpis" id="kpis"></div>
+
+    <div class="panel">
+      <div class="row between" style="flex-wrap:wrap">
+        <div><h2 style="margin:0">Commission rate</h2>
+          <p class="small mt-s" style="margin-bottom:0">Applied to every new job. Jobs already booked keep the rate they were quoted at.</p></div>
+        <div class="row"><input class="form-input" id="rate" type="number" min="0" max="50" step="1" style="width:84px"><span class="muted">%</span>
+          <button class="btn btn-primary btn-sm" id="saveRate" style="padding:.65rem 1rem">Save</button></div>
+      </div>
+    </div>
+
+    <div class="panel"><h2>Technician applications</h2><div style="overflow-x:auto"><table class="t" id="apps"></table></div></div>
+    <div class="panel"><h2>Recent payments</h2><div style="overflow-x:auto"><table class="t" id="pays"></table></div></div>
+  </div>
+  <script src="js/admin.js"></script>
+  <script src="js/pwa.js" defer></script>
+</body>
+</html>

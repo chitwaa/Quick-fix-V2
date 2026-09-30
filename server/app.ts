@@ -1,0 +1,701 @@
+import { createHmac, randomBytes, timingSafeEqual } from "crypto";
+import type {
+  Job,
+  LatLng,
+  PaymentMethod,
+  Role,
+  User,
+  WalletSummary,
+  Worker,
+  WorkerDoc,
+} from "../shared/types";
+import { getDoc, loadDB, putDoc, saveDB, storeMode, type DB } from "./store";
+import { seed } from "./seed";
+import { REQUIRED_DOCS, SKILLS, skillById } from "./skills";
+import { round2 } from "./geo";
+import {
+  activeJobFor,
+  advanceAll,
+  acceptJob,
+  cfg,
+  isOpen,
+  jobView,
+  offerView,
+  payJob,
+} from "./engine";
+
+export interface Req {
+  method: string;
+  path: string;
+  query: Record<string, string>;
+  body: any;
+  headers: Record<string, string | undefined>;
+}
+export interface Res {
+  status: number;
+  body: unknown;
+}
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+const bad = (m: string) => new HttpError(400, m);
+
+interface Ctx {
+  db: DB;
+  now: number;
+  user?: User;
+  params: Record<string, string>;
+  query: Record<string, string>;
+  body: any;
+  dirty: boolean;
+}
+
+/* ---------------------------------------------------------------- auth */
+
+const SECRET = () => process.env.SESSION_SECRET || "quickfix-dev-secret-change-me";
+const b64 = (s: string) => Buffer.from(s).toString("base64url");
+
+function signToken(uid: string, now: number): string {
+  const payload = b64(JSON.stringify({ uid, exp: now + 30 * 24 * 3600 * 1000 }));
+  const sig = createHmac("sha256", SECRET()).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+function readToken(token: string | undefined, now: number): string | undefined {
+  if (!token) return undefined;
+  const [payload, sig] = token.split(".");
+  if (!payload || !sig) return undefined;
+  const expect = createHmac("sha256", SECRET()).update(payload).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expect);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return undefined;
+  try {
+    const { uid, exp } = JSON.parse(Buffer.from(payload, "base64url").toString());
+    return exp > now ? uid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function normalizePhone(input: unknown): string | undefined {
+  let d = String(input ?? "").replace(/[^\d+]/g, "");
+  if (d.startsWith("+")) d = d.slice(1);
+  if (d.startsWith("260")) d = d.slice(3);
+  else if (d.startsWith("0")) d = d.slice(1);
+  return /^[79]\d{8}$/.test(d) ? `+260${d}` : undefined;
+}
+
+const adminPhones = () =>
+  (process.env.ADMIN_PHONES || "0970000000")
+    .split(",")
+    .map((p) => normalizePhone(p.trim()))
+    .filter(Boolean);
+
+const publicUser = (u: User) => ({
+  id: u.id,
+  phone: u.phone,
+  full_name: u.full_name,
+  role: u.role,
+});
+
+/* ------------------------------------------------------------- helpers */
+
+const uid = (p: string) => `${p}_${Date.now().toString(36)}${randomBytes(3).toString("hex")}`;
+
+function needUser(c: Ctx, role?: Role): User {
+  if (!c.user) throw new HttpError(401, "Please sign in");
+  if (role && c.user.role !== role) throw new HttpError(403, `This area is for ${role}s`);
+  return c.user;
+}
+
+function needWorker(c: Ctx): Worker {
+  const u = needUser(c, "worker");
+  const w = c.db.workers[u.id];
+  if (!w) throw new HttpError(404, "Complete technician registration first");
+  return w;
+}
+
+function loc(v: any): LatLng {
+  const lat = Number(v?.lat);
+  const lng = Number(v?.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180)
+    throw bad("Invalid location");
+  return { lat, lng };
+}
+
+const str = (v: unknown, max = 200) => String(v ?? "").trim().slice(0, max);
+
+function refreshVerification(c: Ctx, w: Worker) {
+  const secs = cfg().autoVerifySec;
+  if (w.verification_status === "pending" && secs > 0 && w.applied_at && c.now - w.applied_at >= secs * 1000) {
+    w.verification_status = "verified";
+    w.verified_at = c.now;
+    w.docs.forEach((d) => (d.review_status = "approved"));
+    c.dirty = true;
+  }
+}
+
+function walletSummary(db: DB, w: Worker): WalletSummary {
+  const pays = Object.values(db.payments).filter((p) => p.worker_id === w.user_id);
+  return {
+    balance: w.wallet_balance,
+    total_earned: round2(pays.reduce((s, p) => s + p.worker_payout_amount, 0)),
+    total_commission: round2(pays.reduce((s, p) => s + p.commission_amount, 0)),
+    jobs_paid: pays.length,
+    transactions: db.walletTx
+      .filter((t) => t.worker_id === w.user_id)
+      .sort((a, b) => b.created_at - a.created_at)
+      .slice(0, 50),
+  };
+}
+
+function workerCanSee(c: Ctx, job: Job) {
+  const u = needUser(c);
+  const ok = u.role === "admin" || job.customer_id === u.id || job.worker_id === u.id || job.offer?.worker_id === u.id;
+  if (!ok) throw new HttpError(404, "Job not found");
+}
+
+function getJob(c: Ctx, id: string): Job {
+  const job = c.db.jobs[id];
+  if (!job) throw new HttpError(404, "Job not found");
+  return job;
+}
+
+/* -------------------------------------------------------------- routes */
+
+type Handler = (c: Ctx) => unknown | Promise<unknown>;
+const routes: { method: string; re: RegExp; keys: string[]; h: Handler }[] = [];
+function route(method: string, pattern: string, h: Handler) {
+  const keys: string[] = [];
+  const re = new RegExp(
+    "^" +
+      pattern.replace(/:([a-z_]+)/g, (_, k) => {
+        keys.push(k);
+        return "([^/]+)";
+      }) +
+      "/?$",
+  );
+  routes.push({ method, re, keys, h });
+}
+
+route("GET", "/api/health", (c) => ({ ok: true, store: storeMode(), demo: cfg().demo }));
+
+route("GET", "/api/config", (c) => {
+  const k = cfg();
+  return {
+    demo_mode: k.demo,
+    commission_rate: c.db.settings.commission_rate,
+    speed_kmh: k.speedKmh,
+    offer_ttl_sec: k.offerTtlMs / 1000,
+    auto_verify_sec: k.autoVerifySec,
+    skills: SKILLS,
+    required_docs: REQUIRED_DOCS,
+  };
+});
+
+/* auth */
+
+route("POST", "/api/auth/request-otp", (c) => {
+  const phone = normalizePhone(c.body?.phone);
+  if (!phone) throw bad("Enter a valid Zambian mobile number, e.g. 097 123 4567");
+  const prev = c.db.otps[phone];
+  if (prev && c.now - prev.sent_at < 15_000) throw new HttpError(429, "Please wait a few seconds before requesting another code");
+  const code = String(Math.floor(1000 + Math.random() * 9000));
+  c.db.otps[phone] = { code, sent_at: c.now, expires: c.now + 5 * 60_000, attempts: 0 };
+  c.dirty = true;
+  const isNew = !Object.values(c.db.users).some((u) => u.phone === phone);
+  return {
+    phone,
+    is_new: isNew,
+    expires_in: 300,
+    // Simulated SMS: the code is returned so the demo works without an SMS gateway.
+    ...(process.env.OTP_MODE === "live" ? {} : { dev_otp: code }),
+  };
+});
+
+route("POST", "/api/auth/verify-otp", (c) => {
+  const phone = normalizePhone(c.body?.phone);
+  if (!phone) throw bad("Invalid phone number");
+  const rec = c.db.otps[phone];
+  if (!rec || rec.expires < c.now) throw bad("Code expired. Request a new one.");
+  if (rec.attempts >= 5) throw new HttpError(429, "Too many attempts. Request a new code.");
+  if (String(c.body?.code) !== rec.code) {
+    rec.attempts++;
+    c.dirty = true;
+    throw bad("That code is not correct");
+  }
+  delete c.db.otps[phone];
+  c.dirty = true;
+  let user = Object.values(c.db.users).find((u) => u.phone === phone);
+  let isNew = false;
+  if (!user) {
+    isNew = true;
+    const wanted: Role = c.body?.role === "worker" ? "worker" : "customer";
+    const role: Role = adminPhones().includes(phone) ? "admin" : wanted;
+    user = {
+      id: uid("u"),
+      phone,
+      full_name: str(c.body?.name, 60) || (role === "admin" ? "QuickFix Admin" : ""),
+      role,
+      is_phone_verified: true,
+      created_at: c.now,
+    };
+    c.db.users[user.id] = user;
+  }
+  return { token: signToken(user.id, c.now), user: publicUser(user), is_new: isNew };
+});
+
+route("GET", "/api/me", (c) => {
+  const u = needUser(c);
+  return { user: publicUser(u) };
+});
+
+route("POST", "/api/me", (c) => {
+  const u = needUser(c);
+  const name = str(c.body?.full_name, 60);
+  if (name.length < 2) throw bad("Please enter your name");
+  u.full_name = name;
+  c.dirty = true;
+  return { user: publicUser(u) };
+});
+
+/* customer */
+
+route("GET", "/api/nearby", (c) => {
+  needUser(c);
+  const skill = skillById(str(c.query.skill_id));
+  if (!skill) throw bad("Unknown service");
+  const now = c.now;
+  const k = cfg();
+  const real = Object.values(c.db.workers).filter(
+    (w) =>
+      !w.is_bot &&
+      w.is_available &&
+      w.verification_status === "verified" &&
+      w.skill_ids.includes(skill.id) &&
+      w.location_at &&
+      now - w.location_at <= k.heartbeatMs,
+  ).length;
+  const bots = k.demo ? Object.values(c.db.workers).filter((w) => w.is_bot && w.skill_ids.includes(skill.id)).length : 0;
+  return { count: real + bots, real };
+});
+
+route("POST", "/api/jobs", (c) => {
+  const u = needUser(c, "customer");
+  const skill = skillById(str(c.body?.skill_id));
+  if (!skill) throw bad("Choose a service");
+  const description = str(c.body?.description, 300);
+  if (description.length < 3) throw bad("Tell the technician what needs fixing");
+  const existing = Object.values(c.db.jobs).find((j) => j.customer_id === u.id && isOpen(j.status));
+  if (existing) throw new HttpError(409, "You already have an active request");
+  const job: Job = {
+    id: uid("job"),
+    customer_id: u.id,
+    skill_id: skill.id,
+    description,
+    address: str(c.body?.address, 160) || "Pinned location",
+    location: loc(c.body?.location),
+    status: "searching",
+    quoted_price: skill.base_price,
+    commission_rate_applied: c.db.settings.commission_rate,
+    tried: [],
+    created_at: c.now,
+  };
+  c.db.jobs[job.id] = job;
+  c.dirty = true;
+  advanceAll(c.db, c.now);
+  return { job: jobView(c.db, job, c.now, "customer") };
+});
+
+route("GET", "/api/jobs/active", (c) => {
+  const u = needUser(c, "customer");
+  if (advanceAll(c.db, c.now)) c.dirty = true;
+  const job = Object.values(c.db.jobs).find((j) => j.customer_id === u.id && isOpen(j.status));
+  return { job: job ? jobView(c.db, job, c.now, "customer") : null };
+});
+
+route("GET", "/api/jobs", (c) => {
+  const u = needUser(c, "customer");
+  const jobs = Object.values(c.db.jobs)
+    .filter((j) => j.customer_id === u.id && !isOpen(j.status))
+    .sort((a, b) => b.created_at - a.created_at)
+    .slice(0, 30)
+    .map((j) => jobView(c.db, j, c.now, "customer"));
+  return { jobs };
+});
+
+route("GET", "/api/jobs/:id", (c) => {
+  const job = getJob(c, c.params.id);
+  workerCanSee(c, job);
+  if (advanceAll(c.db, c.now)) c.dirty = true;
+  return { job: jobView(c.db, job, c.now, c.user!.role === "customer" ? "customer" : "worker") };
+});
+
+route("POST", "/api/jobs/:id/cancel", (c) => {
+  const u = needUser(c, "customer");
+  const job = getJob(c, c.params.id);
+  if (job.customer_id !== u.id) throw new HttpError(404, "Job not found");
+  if (!["searching", "unmatched", "accepted", "arrived"].includes(job.status)) throw bad("This job can no longer be cancelled");
+  job.status = "cancelled";
+  job.cancelled_at = c.now;
+  job.cancel_reason = str(c.body?.reason, 120) || "Cancelled by customer";
+  job.offer = undefined;
+  c.dirty = true;
+  return { job: jobView(c.db, job, c.now, "customer") };
+});
+
+route("POST", "/api/jobs/:id/retry", (c) => {
+  const u = needUser(c, "customer");
+  const job = getJob(c, c.params.id);
+  if (job.customer_id !== u.id) throw new HttpError(404, "Job not found");
+  if (job.status !== "unmatched") throw bad("Nothing to retry");
+  job.status = "searching";
+  job.tried = [];
+  job.offer = undefined;
+  c.dirty = true;
+  advanceAll(c.db, c.now);
+  return { job: jobView(c.db, job, c.now, "customer") };
+});
+
+route("POST", "/api/jobs/:id/pay", (c) => {
+  const u = needUser(c, "customer");
+  const job = getJob(c, c.params.id);
+  if (job.customer_id !== u.id) throw new HttpError(404, "Job not found");
+  if (advanceAll(c.db, c.now)) c.dirty = true;
+  if (job.status !== "completed") throw bad("This job is not ready for payment");
+  const method: PaymentMethod = c.body?.method === "cash" ? "cash" : "mobile_money";
+  const provider = method === "mobile_money" ? str(c.body?.provider, 20) || "MTN MoMo" : undefined;
+  payJob(c.db, job, method, provider, c.now);
+  c.dirty = true;
+  return { job: jobView(c.db, job, c.now, "customer") };
+});
+
+route("POST", "/api/jobs/:id/rate", (c) => {
+  const u = needUser(c, "customer");
+  const job = getJob(c, c.params.id);
+  if (job.customer_id !== u.id) throw new HttpError(404, "Job not found");
+  if (job.status !== "paid" || job.rating) throw bad("You can't rate this job");
+  const stars = Math.round(Number(c.body?.rating));
+  if (!(stars >= 1 && stars <= 5)) throw bad("Rating must be 1 to 5");
+  job.rating = stars;
+  job.review = str(c.body?.review, 300);
+  const w = c.db.workers[job.worker_id as string];
+  if (w) {
+    const total = w.average_rating * w.total_ratings + stars;
+    w.total_ratings += 1;
+    w.average_rating = round2(total / w.total_ratings);
+  }
+  c.dirty = true;
+  return { job: jobView(c.db, job, c.now, "customer") };
+});
+
+/* worker */
+
+route("POST", "/api/worker/apply", async (c) => {
+  const u = needUser(c, "worker");
+  const b = c.body || {};
+  const existing = c.db.workers[u.id];
+  if (existing && existing.verification_status !== "rejected" && existing.verification_status !== "none")
+    throw bad("You have already applied");
+  const name = str(b.full_name, 60);
+  const nrc = str(b.national_id_number, 30);
+  const skillIds: string[] = (Array.isArray(b.skill_ids) ? b.skill_ids : []).filter((s: string) => skillById(s));
+  if (name.length < 2) throw bad("Full name is required");
+  if (!nrc) throw bad("NRC number is required");
+  if (!skillIds.length) throw bad("Select at least one trade");
+  const docsIn: Record<string, { name?: string; dataUrl?: string }[] | { name?: string; dataUrl?: string }> = b.docs || {};
+  const docs: WorkerDoc[] = [];
+  for (const def of REQUIRED_DOCS) {
+    const raw = docsIn[def.type];
+    const items = (Array.isArray(raw) ? raw : raw ? [raw] : []).filter(
+      (d) => typeof d?.dataUrl === "string" && d.dataUrl.startsWith("data:") && d.dataUrl.length < 950_000,
+    );
+    if (!items.length) {
+      if (def.required) throw bad(`Missing document: ${def.label}`);
+      continue;
+    }
+    for (const item of items.slice(0, 4)) {
+      const id = uid("doc");
+      await putDoc(id, item.dataUrl as string);
+      docs.push({ id, type: def.type, label: def.label, review_status: "pending", submitted_at: c.now });
+    }
+  }
+  u.full_name = name;
+  c.db.workers[u.id] = {
+    user_id: u.id,
+    bio: str(b.bio, 500),
+    years_experience: Math.max(0, Math.min(60, Number(b.years_experience) || 0)),
+    national_id_number: nrc,
+    skill_ids: skillIds,
+    base_district: str(b.city, 60) || "Lusaka",
+    verification_status: "pending",
+    applied_at: c.now,
+    is_available: false,
+    wallet_balance: existing?.wallet_balance ?? 0,
+    average_rating: 0,
+    total_ratings: 0,
+    total_jobs_completed: 0,
+    docs,
+  };
+  c.dirty = true;
+  return { ok: true, verification_status: "pending", auto_verify_sec: cfg().autoVerifySec };
+});
+
+route("GET", "/api/worker/state", (c) => {
+  const u = needUser(c, "worker");
+  const w = c.db.workers[u.id];
+  if (!w) return { user: publicUser(u), worker: null, config: { auto_verify_sec: cfg().autoVerifySec } };
+  refreshVerification(c, w);
+  if (advanceAll(c.db, c.now)) c.dirty = true;
+  const active = activeJobFor(c.db, u.id);
+  const offerJob = Object.values(c.db.jobs).find((j) => j.status === "searching" && j.offer?.worker_id === u.id);
+  const startOfDay = new Date(c.now);
+  startOfDay.setHours(0, 0, 0, 0);
+  const today = Object.values(c.db.payments).filter((p) => p.worker_id === u.id && p.paid_at >= startOfDay.getTime());
+  return {
+    user: publicUser(u),
+    worker: { ...w, docs: w.docs.map(({ id, type, label, review_status, rejection_reason }) => ({ id, type, label, review_status, rejection_reason })) },
+    now: c.now,
+    active_job: active ? jobView(c.db, active, c.now, "worker") : null,
+    offer: offerJob ? offerView(c.db, offerJob, w) : null,
+    today: {
+      earnings: round2(today.reduce((s, p) => s + p.worker_payout_amount, 0)),
+      commission: round2(today.reduce((s, p) => s + p.commission_amount, 0)),
+      jobs: today.length,
+    },
+    config: { auto_verify_sec: cfg().autoVerifySec, speed_kmh: cfg().speedKmh, drive_kmh: cfg().driveKmh, demo: cfg().demo, commission_rate: c.db.settings.commission_rate },
+  };
+});
+
+route("POST", "/api/worker/availability", (c) => {
+  const w = needWorker(c);
+  refreshVerification(c, w);
+  const online = !!c.body?.online;
+  if (online) {
+    if (w.verification_status !== "verified") throw new HttpError(403, "Your documents must be verified before you can go online");
+    w.location = loc(c.body?.location);
+    w.location_at = c.now;
+    w.is_available = true;
+  } else {
+    if (activeJobFor(c.db, w.user_id)) throw bad("Finish your current job before going offline");
+    w.is_available = false;
+  }
+  c.dirty = true;
+  return { is_available: w.is_available };
+});
+
+route("POST", "/api/worker/location", (c) => {
+  const w = needWorker(c);
+  w.location = loc(c.body);
+  w.location_at = c.now;
+  c.dirty = true;
+  advanceAll(c.db, c.now);
+  return { ok: true };
+});
+
+route("POST", "/api/worker/jobs/:id/accept", (c) => {
+  const w = needWorker(c);
+  const job = getJob(c, c.params.id);
+  advanceAll(c.db, c.now);
+  if (job.status !== "searching" || job.offer?.worker_id !== w.user_id) throw new HttpError(409, "This offer is no longer available");
+  if (activeJobFor(c.db, w.user_id)) throw bad("You already have an active job");
+  const start = c.body?.location ? loc(c.body.location) : w.location;
+  if (start) {
+    w.location = start;
+    w.location_at = c.now;
+  }
+  acceptJob(c.db, job, w.user_id, start, c.now);
+  c.dirty = true;
+  return { job: jobView(c.db, job, c.now, "worker") };
+});
+
+route("POST", "/api/worker/jobs/:id/decline", (c) => {
+  const w = needWorker(c);
+  const job = getJob(c, c.params.id);
+  if (job.status !== "searching" || job.offer?.worker_id !== w.user_id) return { ok: true };
+  job.tried.push(w.user_id);
+  job.offer = undefined;
+  advanceAll(c.db, c.now);
+  c.dirty = true;
+  return { ok: true };
+});
+
+function workerJob(c: Ctx, from: Job["status"][]) {
+  const w = needWorker(c);
+  const job = getJob(c, c.params.id);
+  if (job.worker_id !== w.user_id) throw new HttpError(404, "Job not found");
+  advanceAll(c.db, c.now);
+  if (!from.includes(job.status)) throw bad(`Job is ${job.status.replace("_", " ")}`);
+  c.dirty = true;
+  return { w, job };
+}
+
+route("POST", "/api/worker/jobs/:id/arrived", (c) => {
+  const { job } = workerJob(c, ["accepted"]);
+  job.status = "arrived";
+  job.arrived_at = c.now;
+  return { job: jobView(c.db, job, c.now, "worker") };
+});
+
+route("POST", "/api/worker/jobs/:id/start", (c) => {
+  const { job } = workerJob(c, ["accepted", "arrived"]);
+  job.status = "in_progress";
+  job.arrived_at = job.arrived_at ?? c.now;
+  job.started_at = c.now;
+  return { job: jobView(c.db, job, c.now, "worker") };
+});
+
+route("POST", "/api/worker/jobs/:id/complete", (c) => {
+  const { w, job } = workerJob(c, ["in_progress"]);
+  const price = Number(c.body?.final_price);
+  if (Number.isFinite(price) && price > 0 && price <= job.quoted_price * 3) job.final_price = round2(price);
+  job.final_price = job.final_price ?? job.quoted_price;
+  job.status = "completed";
+  job.completed_at = c.now;
+  w.total_jobs_completed += 1;
+  return { job: jobView(c.db, job, c.now, "worker") };
+});
+
+route("GET", "/api/worker/wallet", (c) => {
+  const w = needWorker(c);
+  return walletSummary(c.db, w);
+});
+
+route("GET", "/api/worker/history", (c) => {
+  const w = needWorker(c);
+  const jobs = Object.values(c.db.jobs)
+    .filter((j) => j.worker_id === w.user_id && (j.status === "paid" || j.status === "cancelled"))
+    .sort((a, b) => b.created_at - a.created_at)
+    .slice(0, 30)
+    .map((j) => jobView(c.db, j, c.now, "worker"));
+  return { jobs };
+});
+
+/* admin */
+
+route("GET", "/api/admin/overview", (c) => {
+  needUser(c, "admin");
+  if (advanceAll(c.db, c.now)) c.dirty = true;
+  const pays = Object.values(c.db.payments);
+  const realWorkers = Object.values(c.db.workers).filter((w) => !w.is_bot);
+  const applications = realWorkers
+    .filter((w) => w.verification_status !== "none")
+    .sort((a, b) => (b.applied_at ?? 0) - (a.applied_at ?? 0))
+    .map((w) => ({
+      user_id: w.user_id,
+      name: c.db.users[w.user_id]?.full_name,
+      phone: c.db.users[w.user_id]?.phone,
+      skills: w.skill_ids.map((s) => skillById(s)?.name),
+      status: w.verification_status,
+      applied_at: w.applied_at,
+      nrc: w.national_id_number,
+      bio: w.bio,
+      years_experience: w.years_experience,
+      docs: w.docs.map(({ id, type, label, review_status }) => ({ id, type, label, review_status })),
+    }));
+  return {
+    commission_rate: c.db.settings.commission_rate,
+    stats: {
+      gmv: round2(pays.reduce((s, p) => s + p.total_amount, 0)),
+      commission_earned: round2(pays.reduce((s, p) => s + p.commission_amount, 0)),
+      worker_payouts: round2(pays.reduce((s, p) => s + p.worker_payout_amount, 0)),
+      wallet_liability: round2(Object.values(c.db.workers).reduce((s, w) => s + Math.max(0, w.wallet_balance), 0)),
+      jobs_paid: pays.length,
+      jobs_active: Object.values(c.db.jobs).filter((j) => isOpen(j.status)).length,
+      customers: Object.values(c.db.users).filter((u) => u.role === "customer").length,
+      workers_verified: realWorkers.filter((w) => w.verification_status === "verified").length,
+      workers_pending: realWorkers.filter((w) => w.verification_status === "pending").length,
+      workers_online: realWorkers.filter((w) => w.is_available).length,
+    },
+    applications,
+    recent_payments: pays
+      .sort((a, b) => b.paid_at - a.paid_at)
+      .slice(0, 15)
+      .map((p) => ({
+        ...p,
+        worker: c.db.users[p.worker_id]?.full_name,
+        skill: skillById(c.db.jobs[p.job_id]?.skill_id ?? "")?.name,
+      })),
+  };
+});
+
+route("GET", "/api/admin/docs/:id", async (c) => {
+  needUser(c, "admin");
+  const data = await getDoc(c.params.id);
+  if (!data) throw new HttpError(404, "Document not found");
+  return { data_url: data };
+});
+
+route("POST", "/api/admin/workers/:id/review", (c) => {
+  needUser(c, "admin");
+  const w = c.db.workers[c.params.id];
+  if (!w || w.is_bot) throw new HttpError(404, "Technician not found");
+  if (c.body?.approve) {
+    w.verification_status = "verified";
+    w.verified_at = c.now;
+    w.rejection_reason = undefined;
+    w.docs.forEach((d) => (d.review_status = "approved"));
+  } else {
+    w.verification_status = "rejected";
+    w.rejection_reason = str(c.body?.reason, 200) || "Documents could not be verified";
+    w.is_available = false;
+    w.docs.forEach((d) => (d.review_status = "rejected"));
+  }
+  c.dirty = true;
+  return { ok: true, status: w.verification_status };
+});
+
+route("POST", "/api/admin/settings", (c) => {
+  needUser(c, "admin");
+  const rate = Number(c.body?.commission_rate);
+  if (!(rate >= 0 && rate <= 0.5)) throw bad("Commission must be between 0% and 50%");
+  c.db.settings.commission_rate = rate;
+  c.dirty = true;
+  return { commission_rate: rate };
+});
+
+/* ------------------------------------------------------------ dispatch */
+
+export async function handle(req: Req): Promise<Res> {
+  try {
+    const path = req.path.replace(/\/+$/, "") || "/";
+    const candidates = routes.filter((r) => r.re.test(path));
+    if (!candidates.length) return { status: 404, body: { error: "Not found" } };
+    const match = candidates.find((r) => r.method === req.method);
+    if (!match) return { status: 405, body: { error: "Method not allowed" } };
+
+    // Optimistic concurrency: if another request saved first, reload and run the handler again.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const now = Date.now();
+      const db = await loadDB();
+      const needsSave = !db.seeded;
+      if (needsSave) seed(db, now);
+      const params: Record<string, string> = {};
+      const m = match.re.exec(path)!;
+      match.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1])));
+
+      const auth = req.headers["authorization"] || req.headers["Authorization"];
+      const token = auth?.startsWith("Bearer ") ? auth.slice(7) : undefined;
+      const userId = readToken(token, now);
+      const ctx: Ctx = {
+        db,
+        now,
+        user: userId ? db.users[userId] : undefined,
+        params,
+        query: req.query,
+        body: req.body,
+        dirty: needsSave,
+      };
+      const body = await match.h(ctx);
+      if (!ctx.dirty || (await saveDB(db))) return { status: 200, body };
+    }
+    return { status: 409, body: { error: "The server is busy. Please try again." } };
+  } catch (e) {
+    if (e instanceof HttpError) return { status: e.status, body: { error: e.message } };
+    console.error(e);
+    return { status: 500, body: { error: "Something went wrong. Please try again." } };
+  }
+}

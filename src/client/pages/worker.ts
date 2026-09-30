@@ -1,0 +1,647 @@
+import type { JobView, LatLng, OfferView, WalletSummary, Worker } from "../../../shared/types";
+import { $, api, beep, esc, fmtDist, fmtEta, getPosition, haversineKm, icon, logout, money, poll, requireRole, setSheet, toast } from "../lib";
+import { centerOn, fit, GlideMarker, keepInView, makeMap, routeLine } from "../map";
+import { fetchRoute, NavSession, speakDistance, type NavState } from "../nav";
+import { onVoiceChange, primeVoice, say, setVoiceEnabled, stopVoice, voiceBlocked, voiceEnabled, voiceSupported } from "../voice";
+
+type ClientWorker = Omit<Worker, "docs"> & {
+  docs: { id: string; type: string; label: string; review_status: string }[];
+};
+interface State {
+  user: { full_name: string; phone: string };
+  worker: ClientWorker | null;
+  now: number;
+  active_job: JobView | null;
+  offer: OfferView | null;
+  today: { earnings: number; commission: number; jobs: number };
+  config: { auto_verify_sec: number; speed_kmh: number; drive_kmh: number; demo: boolean; commission_rate: number };
+}
+
+const user = requireRole("worker");
+const sheet = $("#sheet");
+const toggle = $<HTMLInputElement>("#onlineToggle");
+const walletPill = $("#walletPill");
+const menuBtn = $("#menuBtn");
+menuBtn.textContent = (user.full_name || "?")[0].toUpperCase();
+menuBtn.addEventListener("click", () => {
+  if (confirm(`Signed in as ${user.full_name} (${user.phone}).\n\nSign out?`)) logout();
+});
+
+let map: L.Map;
+let me: GlideMarker;
+let custPin: GlideMarker | null = null;
+let line: L.Polyline | null = null;
+let myPos: LatLng = { lat: -15.4167, lng: 28.2833 };
+let realGps = false;
+let state: State;
+let tab: "work" | "earnings" | "profile" = "work";
+let renderKey = "";
+let offerShown = "";
+let offerTimer = 0;
+let simTimer = 0;
+let heartbeat = 0;
+let lastJobId = "";
+let lastStatus = "";
+let startDist = 0;
+let fitted = false;
+let clockOffset = 0;
+let countdown = 0;
+let centered = false;
+
+const render = (html: string) => setSheet(sheet, html);
+const badge = (name: string, tone = "") => `<div class="icon-badge ${tone}">${icon(name)}</div>`;
+
+/* ------------------------------------------------------------ location */
+
+function watchGps() {
+  if (!realGps || !("geolocation" in navigator)) return;
+  navigator.geolocation.watchPosition(
+    (p) => {
+      if (state?.config.demo && state.active_job?.status === "accepted") return;
+      myPos = { lat: p.coords.latitude, lng: p.coords.longitude };
+      me.moveTo(myPos, 800);
+      onPosition();
+    },
+    () => undefined,
+    { enableHighAccuracy: true, maximumAge: 5000 },
+  );
+}
+
+function startHeartbeat() {
+  clearInterval(heartbeat);
+  heartbeat = window.setInterval(() => {
+    if (toggle.checked) void api("POST", "/worker/location", myPos).catch(() => undefined);
+  }, 8000);
+}
+
+/* --------------------------------------------------- navigation + voice */
+
+let nav: NavSession | null = null;
+let navJobId = "";
+let simMeters = 0;
+let banner: HTMLElement | null = null;
+let bannerIcon = "";
+let rerouting = false;
+
+const TURN_ROTATION: Record<string, number> = { left: -90, right: 90, "slight left": -45, "slight right": 45, "sharp left": -135, "sharp right": 135, uturn: 180, straight: 0 };
+const latlngs = (pts: LatLng[]): L.LatLngExpression[] => pts.map((p) => [p.lat, p.lng]);
+const spokenMoney = (n: number) => {
+  const k = Math.floor(n);
+  const ng = Math.round((n - k) * 100);
+  return `${k} kwacha${ng ? ` ${ng} ngwee` : ""}`;
+};
+
+function ensureBanner(): HTMLElement {
+  if (banner) return banner;
+  banner = document.createElement("div");
+  banner.className = "nav-banner";
+  banner.setAttribute("aria-live", "polite");
+  banner.innerHTML = `<div class="nav-turn"></div><div class="grow"><div class="nav-dist"></div><div class="nav-road"></div></div>`;
+  document.querySelector(".app")!.appendChild(banner);
+  return banner;
+}
+
+function paintBanner(s: NavState | null) {
+  const b = ensureBanner();
+  const next = s?.next;
+  if (!next) return;
+  const key = `${next.type}:${next.modifier ?? ""}`;
+  if (key !== bannerIcon) {
+    bannerIcon = key;
+    const glyph = next.type === "arrive" ? icon("flag") : next.type === "roundabout" || next.type === "rotary" ? icon("rotate-cw") : icon("arrow-up");
+    const rot = next.type === "arrive" || next.type === "roundabout" || next.type === "rotary" ? 0 : (TURN_ROTATION[next.modifier ?? "straight"] ?? 0);
+    b.querySelector(".nav-turn")!.innerHTML = glyph;
+    (b.querySelector(".nav-turn .i") as SVGElement).style.transform = `rotate(${rot}deg)`;
+  }
+  const d = next.distance;
+  b.querySelector(".nav-dist")!.textContent = d >= 1000 ? `${(d / 1000).toFixed(1)} km` : `${Math.max(10, Math.round(d / 10) * 10)} m`;
+  b.querySelector(".nav-road")!.textContent = next.text;
+}
+
+/** Called whenever the technician's position changes (simulated drive or real GPS). */
+function onPosition() {
+  if (!nav) return;
+  const s = nav.update(myPos);
+  paintBanner(s);
+  line?.setLatLngs(latlngs(nav.remainingPath(myPos)));
+  keepInView(map, myPos, document.getElementById("sheet")?.offsetHeight ?? 0);
+}
+
+async function startNavigation(job: JobView) {
+  if (navJobId === job.id) return;
+  navJobId = job.id;
+  simMeters = 0;
+  bannerIcon = "";
+  const route = await fetchRoute(myPos, job.location);
+  if (navJobId !== job.id) return;
+  if (route) {
+    nav = new NavSession(route, (t, urgent) => void say(t, { interrupt: urgent }), () => void reroute(job));
+    if (state.config.demo) myPos = nav.pointAt(0);
+    me.moveTo(myPos, 400);
+    ensureBanner().classList.add("show");
+    line?.setLatLngs(latlngs(nav.remainingPath(myPos)));
+    fit(map, [myPos, job.location]);
+    fitted = true;
+    onPosition();
+    void say(`${nav.departText}.`);
+  } else {
+    void say("I couldn't load road directions. Follow the line on the map.");
+  }
+  beginMovement(job);
+}
+
+async function reroute(job: JobView) {
+  if (rerouting || navJobId !== job.id) return;
+  rerouting = true;
+  void say("Recalculating.", { interrupt: true });
+  const route = await fetchRoute(myPos, job.location);
+  rerouting = false;
+  if (!route || navJobId !== job.id) return;
+  nav = new NavSession(route, (t, urgent) => void say(t, { interrupt: urgent }), () => void reroute(job));
+  simMeters = 0;
+  bannerIcon = "";
+  onPosition();
+  void say(`${nav.departText}.`);
+}
+
+/** Demo mode: drive along the road route at a realistic pace. With real GPS the position comes from the device. */
+function beginMovement(job: JobView) {
+  clearInterval(simTimer);
+  if (!state.config.demo) return;
+  const metresPerTick = ((state.config.drive_kmh * 1000) / 3600) * 2;
+  simTimer = window.setInterval(async () => {
+    if (nav) {
+      simMeters += metresPerTick;
+      myPos = simMeters >= nav.total ? { ...job.location } : nav.pointAt(simMeters);
+    } else {
+      const d = haversineKm(myPos, job.location) * 1000;
+      const t = d <= metresPerTick ? 1 : metresPerTick / d;
+      myPos = { lat: myPos.lat + (job.location.lat - myPos.lat) * t, lng: myPos.lng + (job.location.lng - myPos.lng) * t };
+    }
+    me.moveTo(myPos, 1900);
+    onPosition();
+    try {
+      await api("POST", "/worker/location", myPos);
+    } catch {
+      /* next tick */
+    }
+    if (haversineKm(myPos, job.location) < 0.005) clearInterval(simTimer);
+  }, 2000);
+}
+
+function stopNavigation(opts: { keepVoice?: boolean } = {}) {
+  clearInterval(simTimer);
+  nav = null;
+  navJobId = "";
+  rerouting = false;
+  banner?.classList.remove("show");
+  if (!opts.keepVoice) stopVoice();
+}
+
+const voicePill = document.getElementById("voicePill") as HTMLButtonElement;
+function paintVoice() {
+  const on = voiceEnabled() && !voiceBlocked();
+  voicePill.innerHTML = icon(on ? "volume-2" : "volume-x");
+  voicePill.setAttribute("aria-pressed", String(on));
+  voicePill.title = on ? "Voice guidance on" : "Voice guidance off";
+  voicePill.hidden = !voiceSupported;
+}
+voicePill.addEventListener("click", () => {
+  if (voiceEnabled() && voiceBlocked()) {
+    primeVoice();
+    void say("Voice guidance on.");
+  } else if (voiceEnabled()) {
+    setVoiceEnabled(false);
+    toast("Voice guidance off");
+  } else {
+    setVoiceEnabled(true);
+    void say("Voice guidance on.");
+  }
+});
+onVoiceChange(paintVoice);
+paintVoice();
+
+/* -------------------------------------------------------------- top bar */
+
+function paintTop() {
+  const w = state.worker;
+  const verified = w?.verification_status === "verified";
+  const busy = !!state.active_job;
+  const online = !!w?.is_available;
+  toggle.checked = online;
+  toggle.disabled = !verified || busy;
+  $("#onlinePill").classList.toggle("on", online);
+  $("#onlineLabel").textContent = online ? "Online" : "Offline";
+  const walletHtml = `${icon("wallet")}<span>${money(w ? w.wallet_balance : 0)}</span>`;
+  if (walletPill.dataset.html !== walletHtml) {
+    walletPill.dataset.html = walletHtml;
+    walletPill.innerHTML = walletHtml;
+  }
+  walletPill.style.color = w && w.wallet_balance < 0 ? "var(--red)" : "";
+}
+
+toggle.addEventListener("change", async () => {
+  const want = toggle.checked;
+  toggle.disabled = true;
+  try {
+    if (want) {
+      const g = await getPosition();
+      myPos = g.pos;
+      realGps = g.real;
+      me.moveTo(myPos, 600);
+      centerOn(map, myPos);
+      watchGps();
+    }
+    await api("POST", "/worker/availability", { online: want, location: myPos });
+    toast(want ? "You're online. Jobs will appear here." : "You're offline", want ? "success" : "info");
+    await refresh();
+  } catch (e) {
+    toast((e as Error).message, "error");
+    toggle.checked = !want;
+  } finally {
+    toggle.disabled = false;
+  }
+});
+walletPill.addEventListener("click", () => {
+  if (state.worker?.verification_status !== "verified") return;
+  tab = "earnings";
+  renderKey = "";
+  paintView();
+});
+
+/* ---------------------------------------------------------------- views */
+
+function paintView() {
+  const w = state.worker;
+  const job = state.active_job;
+  let key: string;
+  if (!w) key = "apply";
+  else if (w.verification_status !== "verified") key = `ver:${w.verification_status}`;
+  else if (job) key = `job:${job.id}:${job.status}`;
+  else if (lastJobId && lastStatus !== "done") key = `receipt:${lastJobId}`;
+  else key = `tab:${tab}:${w.is_available}`;
+
+  if (key !== renderKey) {
+    renderKey = key;
+    clearInterval(countdown);
+    if (!w) return viewApply();
+    if (w.verification_status === "pending") return viewPending(w);
+    if (w.verification_status === "rejected") return viewRejected(w);
+    if (job) return viewJob(job);
+    if (key.startsWith("receipt")) return void viewReceipt();
+    if (tab === "earnings") return void viewEarnings();
+    if (tab === "profile") return viewProfile(w);
+    return viewWork(w);
+  }
+  liveUpdate();
+}
+
+function tabs() {
+  const t = (id: typeof tab, label: string) => `<button data-t="${id}" class="${tab === id ? "on" : ""}">${label}</button>`;
+  return `<div class="tabs" role="tablist">${t("work", "Work")}${t("earnings", "Earnings")}${t("profile", "Profile")}</div>`;
+}
+
+function bindTabs() {
+  sheet.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) =>
+    b.addEventListener("click", () => {
+      tab = b.dataset.t as typeof tab;
+      renderKey = "";
+      paintView();
+    }),
+  );
+}
+
+function viewApply() {
+  render(`<div class="center">${badge("shield")}<h2>Welcome, ${esc(user.full_name.split(" ")[0] || "technician")}</h2>
+    <p class="sub">Verify your identity and skills once, then start earning. It takes about 5 minutes.</p></div>
+    <div class="box line step-list">
+      <div class="doc-row"><span>Personal and trade details</span></div>
+      <div class="doc-row"><span>NRC, certificate and proof of address</span></div>
+      <div class="doc-row"><span>Get verified and go online</span></div></div>
+    <a class="btn btn-primary btn-lg mt" href="onboarding.html">Start verification</a>`);
+}
+
+function viewPending(w: ClientWorker) {
+  const secs = state.config.auto_verify_sec;
+  const left = () => Math.max(0, Math.ceil(((w.applied_at ?? 0) + secs * 1000 - (Date.now() + clockOffset)) / 1000));
+  const chip = (s: string) => (s === "approved" ? `<span class="chip green">${icon("check")} Approved</span>` : s === "rejected" ? `<span class="chip red">Rejected</span>` : `<span class="chip amber">In review</span>`);
+  render(`<div class="center"><div class="spinner"></div><h2>Verifying your documents</h2>
+    <p class="sub">${secs ? `Demo review completes in <b class="num" id="cd">${left()}</b> seconds.` : "Our team usually reviews within 24 hours. We'll unlock your account once you're approved."}</p></div>
+    <div class="box line">${w.docs.map((d) => `<div class="doc-row"><span>${esc(d.label)}</span>${chip(d.review_status)}</div>`).join("")}</div>
+    <p class="small faint center mt">You can leave this page. Your account unlocks as soon as you're approved.</p>`);
+  if (secs)
+    countdown = window.setInterval(() => {
+      const el = document.getElementById("cd");
+      if (el) el.textContent = String(left());
+    }, 1000);
+}
+
+function viewRejected(w: ClientWorker) {
+  render(`<div class="center">${badge("alert", "red")}<h2>Verification not approved</h2>
+    <p class="sub">${esc(w.rejection_reason || "Some documents could not be verified.")}</p>
+    <a class="btn btn-primary btn-lg" href="onboarding.html">Update and resubmit</a></div>`);
+}
+
+function viewWork(w: ClientWorker) {
+  const t = state.today;
+  render(`${tabs()}
+    ${
+      w.is_available
+        ? `<div class="center"><div class="radar"><i></i><i></i><i></i><b>${icon("radio")}</b></div><h2>You're online</h2>
+           <p class="sub">Waiting for jobs${w.skill_ids.length > 1 ? " in your trades" : ""} near you.</p></div>`
+        : `<div class="center">${badge("radio")}<h2>You're offline</h2>
+           <p class="sub">Go online to start receiving job offers.</p>
+           <button class="btn btn-primary btn-lg" id="goOnline">Go online</button></div>`
+    }
+    <div class="stats">
+      <div class="stat"><b>${money(t.earnings)}</b><span>Today</span></div>
+      <div class="stat"><b>${t.jobs}</b><span>Jobs today</span></div>
+      <div class="stat"><b>${w.average_rating ? w.average_rating.toFixed(1) : "New"}</b><span>Rating</span></div>
+    </div>
+    <p class="small faint">QuickFix keeps a ${Math.round(state.config.commission_rate * 100)}% commission on each job. The rest goes straight into your wallet.</p>`);
+  bindTabs();
+  document.getElementById("goOnline")?.addEventListener("click", () => {
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event("change"));
+  });
+}
+
+async function viewEarnings() {
+  render(`${tabs()}<div class="center"><div class="spinner"></div></div>`);
+  bindTabs();
+  try {
+    const wl = await api<WalletSummary>("GET", "/worker/wallet");
+    if (renderKey !== `tab:earnings:${state.worker?.is_available}`) return;
+    render(`${tabs()}
+      <div class="center"><div class="label">Wallet balance</div>
+        <div class="balance ${wl.balance < 0 ? "neg" : ""}" style="margin-top:6px">${money(wl.balance)}</div>
+        <p class="small muted" style="margin:6px 0 14px">${wl.balance < 0 ? "Commission owed on cash jobs. It's deducted from your next earnings." : "Held safely in your QuickFix wallet."}</p>
+        <button class="btn btn-secondary" disabled>Withdraw to mobile money. Coming soon</button></div>
+      <div class="stats">
+        <div class="stat"><b>${money(wl.total_earned)}</b><span>Total earned</span></div>
+        <div class="stat"><b>${money(wl.total_commission)}</b><span>Commission paid</span></div>
+        <div class="stat"><b>${wl.jobs_paid}</b><span>Paid jobs</span></div>
+      </div>
+      <div class="label" style="margin-bottom:2px">Transactions</div>
+      ${
+        wl.transactions.length
+          ? wl.transactions
+              .map(
+                (t) => `<div class="tx"><div class="grow"><div class="strong">${t.type === "earning" ? "Job earning" : "Commission on cash job"}</div>
+                <div class="small faint">${esc(t.description)}<br>${new Date(t.created_at).toLocaleString()}</div></div>
+                <div style="text-align:right"><div class="amt ${t.amount >= 0 ? "pos" : "neg"}">${t.amount >= 0 ? "+" : "-"}${money(Math.abs(t.amount))}</div>
+                <div class="small faint num">Bal ${money(t.balance_after)}</div></div></div>`,
+              )
+              .join("")
+          : `<p class="small faint center mt">No transactions yet. Complete your first job.</p>`
+      }`);
+    bindTabs();
+  } catch (e) {
+    toast((e as Error).message, "error");
+  }
+}
+
+function viewProfile(w: ClientWorker) {
+  render(`${tabs()}
+    <div class="row"><div class="avatar-lg">${esc((user.full_name || "?").slice(0, 2).toUpperCase())}</div>
+      <div class="grow"><h2>${esc(state.user.full_name)}</h2><div class="small muted">${esc(state.user.phone)}</div></div>
+      <span class="chip green">${icon("check")} Verified</span></div>
+    <div class="stats">
+      <div class="stat"><b>${w.average_rating ? w.average_rating.toFixed(1) : "-"}</b><span>Rating</span></div>
+      <div class="stat"><b>${w.total_jobs_completed}</b><span>Jobs done</span></div>
+      <div class="stat"><b>${w.years_experience} yr</b><span>Experience</span></div>
+    </div>
+    <div class="box"><div class="label">Trades</div><div class="strong" style="margin-top:2px;text-transform:capitalize">${w.skill_ids.map(esc).join(", ")}</div>
+      <div class="label mt-s">Base area</div><div class="strong" style="margin-top:2px">${esc(w.base_district)}</div></div>
+    <button class="btn btn-secondary mt" id="out">${icon("log-out")} Sign out</button>`);
+  bindTabs();
+  $("#out").addEventListener("click", () => logout());
+}
+
+/* active job */
+
+const navLink = (l: LatLng) => `https://www.google.com/maps/dir/?api=1&destination=${l.lat},${l.lng}`;
+
+function viewJob(job: JobView) {
+  const earn = job.quoted_price * (1 - job.commission_rate);
+  const cust = job.customer;
+  const head = `<div class="row"><span class="tile-ic">${icon(job.skill.icon)}</span>
+    <div class="grow"><div class="strong" style="font-size:1.02rem">${esc(cust?.name || "Customer")}</div>
+    <div class="small muted">${esc(job.skill.name)} · ${esc(job.address)}</div></div>
+    ${cust ? `<a class="icon-btn" href="tel:${esc(cust.phone)}" aria-label="Call customer">${icon("phone")}</a>` : ""}</div>
+    <div class="box mt small"><span class="muted">Problem:</span> ${esc(job.description)}</div>`;
+  const price = `<div class="row between mt small"><span class="muted">Job price <span class="num">${money(job.quoted_price)}</span>. You earn</span><span class="strong num" style="color:var(--green)">${money(earn)}</span></div>`;
+
+  if (job.status === "accepted") {
+    render(`${head}
+      <div class="box line mt"><div class="label">Heading to customer</div><div class="eta-big mt-s" id="eta">-</div>
+        <div class="row between small muted mt-s"><span id="dist">-</span><a href="${navLink(job.location)}" target="_blank" rel="noopener" class="row" style="gap:4px">Open in Maps ${icon("arrow-up-right")}</a></div>
+        <div class="bar mt-s"><i id="bar"></i></div></div>${price}
+      <button class="btn btn-primary btn-lg mt" id="arrived">I've arrived</button>`);
+    $("#arrived").addEventListener("click", () => action(job, "arrived"));
+  } else if (job.status === "arrived") {
+    render(`${head}<div class="box line mt center">${badge("pin")}<h2>You've arrived</h2><p class="sub" style="margin:0">Confirm the problem with the customer, then start.</p></div>${price}
+      <button class="btn btn-green btn-lg mt" id="start">Start job</button>`);
+    $("#start").addEventListener("click", () => action(job, "start"));
+  } else if (job.status === "in_progress") {
+    render(`${head}<div class="box line mt center"><div class="label">Job in progress</div><div class="eta-big mt-s" id="timer">00:00</div></div>
+      <div class="field mt"><label for="fp">Final price (K). Adjust only if the scope changed.</label>
+        <input id="fp" type="number" inputmode="decimal" min="1" value="${job.quoted_price}"></div>${price}
+      <button class="btn btn-green btn-lg mt" id="complete">Complete job</button>`);
+    const t0 = Date.now();
+    const tick = () => {
+      const el = document.getElementById("timer");
+      if (!el) return;
+      const s = Math.floor((Date.now() - t0) / 1000);
+      el.textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+      setTimeout(tick, 1000);
+    };
+    tick();
+    $("#complete").addEventListener("click", () => action(job, "complete", { final_price: Number($<HTMLInputElement>("#fp").value) }));
+  } else if (job.status === "completed") {
+    render(`${head}<div class="center mt"><div class="spinner"></div><h2>Waiting for payment</h2>
+      <p class="sub">${esc(cust?.name.split(" ")[0] || "The customer")} is paying <span class="num">${money(job.final_price ?? job.quoted_price)}</span>.</p></div>`);
+  }
+  syncJobMap(job);
+}
+
+async function action(job: JobView, verb: "arrived" | "start" | "complete", body: object = {}) {
+  try {
+    await api("POST", `/worker/jobs/${job.id}/${verb}`, body);
+    await refresh();
+  } catch (e) {
+    toast((e as Error).message, "error");
+  }
+}
+
+function syncJobMap(job: JobView) {
+  if (!custPin) {
+    custPin = new GlideMarker(map, job.location, "customer");
+    line = routeLine(map, myPos, job.location);
+    startDist = Math.max(haversineKm(myPos, job.location) * 1.3, 0.1);
+  }
+  if (!fitted) {
+    fit(map, [myPos, job.location]);
+    fitted = true;
+  }
+  if (job.status === "accepted") void startNavigation(job);
+  else stopNavigation({ keepVoice: true });
+}
+
+function liveUpdate() {
+  const job = state.active_job;
+  if (!job) return;
+  if (!nav) line?.setLatLngs([[myPos.lat, myPos.lng], [job.location.lat, job.location.lng]]);
+  if (job.status === "accepted" && job.worker) {
+    const eta = document.getElementById("eta");
+    if (eta) eta.textContent = `${fmtEta(job.worker.eta_sec || 0)} to customer`;
+    const d = document.getElementById("dist");
+    if (d) d.textContent = `${fmtDist(job.worker.distance_km || 0)} away`;
+    const bar = document.getElementById("bar");
+    if (bar) bar.style.width = `${Math.max(4, Math.min(100, (1 - (job.worker.distance_km || 0) / startDist) * 100))}%`;
+  }
+}
+
+function clearJobMap() {
+  custPin?.remove();
+  custPin = null;
+  line?.remove();
+  line = null;
+  fitted = false;
+  stopNavigation();
+}
+
+async function viewReceipt() {
+  render(`<div class="center"><div class="spinner"></div></div>`);
+  try {
+    const { job } = await api<{ job: JobView }>("GET", `/jobs/${lastJobId}`);
+    const p = job.payment;
+    if (!p) return;
+    const cash = p.payment_method === "cash";
+    render(`<div class="center">${badge("check", "green")}<h2>Job paid</h2>
+      <p class="sub">${esc(job.customer?.name || "Customer")} · ${cash ? "Cash" : esc(p.provider || "Mobile money")}</p></div>
+      <div class="earn"><div class="small muted">${cash ? "You collected cash" : "Added to your wallet"}</div>
+        <div class="big">${cash ? money(p.total_amount) : "+" + money(p.worker_payout_amount)}</div></div>
+      <div class="split">
+        <div class="row between"><span class="muted">Job total</span><span class="num">${money(p.total_amount)}</span></div>
+        <div class="row between"><span class="muted">QuickFix commission (${Math.round(job.commission_rate * 100)}%)</span><span class="num">-${money(p.commission_amount)}</span></div>
+        <div class="row between strong"><span>Your earnings</span><span class="num">${money(p.worker_payout_amount)}</span></div>
+      </div>
+      ${cash ? `<p class="small faint mt-s">${money(p.commission_amount)} commission was deducted from your wallet because you collected cash.</p>` : ""}
+      <button class="btn btn-primary btn-lg mt" id="next">Back to work</button>`);
+    if (!cash) void say(`Job paid. ${spokenMoney(p.worker_payout_amount)} has been added to your wallet.`);
+    $("#next").addEventListener("click", () => {
+      lastStatus = "done";
+      renderKey = "";
+      paintView();
+    });
+  } catch (e) {
+    toast((e as Error).message, "error");
+  }
+}
+
+/* -------------------------------------------------------------- offers */
+
+function showOffer(o: OfferView) {
+  if (offerShown === o.job_id) return;
+  offerShown = o.job_id;
+  beep();
+  const ov = document.createElement("div");
+  ov.className = "overlay";
+  ov.id = "offerOverlay";
+  const CIRC = 2 * Math.PI * 24;
+  ov.innerHTML = `<div class="offer">
+    <div class="row between"><div class="row"><span class="tile-ic">${icon(o.skill.icon)}</span>
+      <div><div class="strong" style="font-size:1.08rem">New ${esc(o.skill.name.toLowerCase())} job</div><div class="small muted">from ${esc(o.customer_first_name)}</div></div></div>
+      <div class="ring"><svg width="56" height="56"><circle class="bg" cx="28" cy="28" r="24"/><circle class="fg" id="ringFg" cx="28" cy="28" r="24" stroke-dasharray="${CIRC}" stroke-dashoffset="0"/></svg><b id="ringNum">20</b></div></div>
+    <div class="box mt small"><span class="muted">Problem:</span> ${esc(o.description)}</div>
+    <div class="row between mt small"><span class="row" style="gap:6px">${icon("pin")} ${esc(o.address)}</span><span class="strong num">${fmtDist(o.distance_km)} · ${fmtEta(o.eta_sec)}</span></div>
+    <div class="earn mt"><div class="small muted">You earn, after ${Math.round(o.commission_rate * 100)}% commission</div>
+      <div class="big">${money(o.net_earnings)}</div><div class="small muted">Customer pays ${money(o.price)}</div></div>
+    <div class="row mt"><button class="btn btn-secondary btn-lg" id="decline" style="width:38%">Decline</button>
+      <button class="btn btn-green btn-lg" id="accept" style="width:62%">Accept job</button></div></div>`;
+  document.body.appendChild(ov);
+
+  const total = Math.max(1, o.expires_at - (Date.now() + clockOffset));
+  const close = () => {
+    clearInterval(offerTimer);
+    ov.remove();
+  };
+  offerTimer = window.setInterval(() => {
+    const left = o.expires_at - (Date.now() + clockOffset);
+    if (left <= 0) {
+      close();
+      toast("Offer expired");
+      return;
+    }
+    $("#ringNum", ov).textContent = String(Math.ceil(left / 1000));
+    $("#ringFg", ov).setAttribute("stroke-dashoffset", String(CIRC * (1 - left / total)));
+  }, 250);
+  $("#decline", ov).addEventListener("click", async () => {
+    close();
+    await api("POST", `/worker/jobs/${o.job_id}/decline`, {}).catch(() => undefined);
+  });
+  $("#accept", ov).addEventListener("click", async () => {
+    primeVoice();
+    ($("#accept", ov) as HTMLButtonElement).disabled = true;
+    try {
+      await api("POST", `/worker/jobs/${o.job_id}/accept`, { location: myPos });
+      void say("Welcome to Quick Fix.", { interrupt: true });
+      void say(`Job accepted. ${o.skill.name.toLowerCase()} for ${o.customer_first_name}, ${speakDistance(o.distance_km * 1000)} away.`);
+      close();
+      toast("Job accepted. Your location is now shared with the customer.", "success");
+      await refresh();
+    } catch (e) {
+      close();
+      toast((e as Error).message, "error");
+    }
+  });
+}
+
+/* --------------------------------------------------------------- loop */
+
+async function refresh() {
+  const prev = state?.worker?.verification_status;
+  const prevJobStatus = state?.active_job?.status;
+  state = await api<State>("GET", "/worker/state");
+  if (prevJobStatus === "accepted" && state.active_job?.status === "arrived") {
+    void say("You have arrived at your destination.", { interrupt: true });
+  }
+  clockOffset = state.now - Date.now();
+  if (prev === "pending" && state.worker?.verification_status === "verified") {
+    toast("You're verified. Go online to start earning.", "success");
+    beep();
+  }
+  if (state.active_job) {
+    lastJobId = state.active_job.id;
+    lastStatus = "active";
+  } else if (lastStatus === "active") {
+    lastStatus = "receipt";
+    clearJobMap();
+  }
+  paintTop();
+  if (state.offer && !state.active_job) showOffer(state.offer);
+  else if (!state.offer && !document.querySelector("#offerOverlay .offer")) offerShown = "";
+  paintView();
+  if (!centered && !state.active_job) {
+    centered = true;
+    centerOn(map, myPos);
+  }
+}
+
+async function boot() {
+  map = makeMap($("#map"), myPos);
+  me = new GlideMarker(map, myPos, "worker");
+  const g = await getPosition();
+  myPos = g.pos;
+  realGps = g.real;
+  me.moveTo(myPos, 1);
+  centerOn(map, myPos);
+  startHeartbeat();
+  poll(refresh, 3000);
+  watchGps();
+}
+
+boot().catch((e) => {
+  if ((e as Error).message !== "redirecting") toast((e as Error).message, "error");
+});

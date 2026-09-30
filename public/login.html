@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="QuickFix">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>Sign in | QuickFix</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="doc-body">
+  <header class="site-header">
+    <div class="inner">
+      <a class="logo" href="index.html"><span class="logo-mark"><svg class="i" aria-hidden="true"><use href="icons.svg#wrench"/></svg></span>QuickFix</a>
+      <a href="index.html" class="back-link" style="margin:0"><svg class="i"><use href="icons.svg#arrow-left"/></svg> Back</a>
+    </div>
+  </header>
+
+  <main class="main-content" style="justify-content:flex-start;padding-top:8vh">
+    <div class="container-sm">
+      <div class="card">
+        <span class="badge badge-primary mb-md" id="roleBadge">SIGN IN</span>
+
+        <form id="phoneForm" class="auth-step" novalidate>
+          <h1 style="font-size:1.75rem" class="mb-xs">What's your number?</h1>
+          <p class="mb-lg" id="lead">We'll text you a 4-digit code to sign in. No password needed.</p>
+          <label class="form-label" for="phone">Mobile number</label>
+          <div class="phone-field mb-md">
+            <span class="cc">+260</span>
+            <input class="form-input" id="phone" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="97 123 4567" maxlength="14" required>
+          </div>
+          <p class="err-text" id="phoneErr" hidden></p>
+          <button class="btn btn-primary btn-full" style="padding:.9rem" id="sendBtn" type="submit">Send code</button>
+        </form>
+
+        <form id="otpForm" class="auth-step" hidden novalidate>
+          <h1 style="font-size:1.75rem" class="mb-xs">Enter the code</h1>
+          <p id="otpLead">Sent to <strong id="sentTo"></strong></p>
+          <div class="otp-boxes" id="otpBoxes">
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 1" autocomplete="one-time-code">
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+          </div>
+          <p class="small center err-text" id="otpErr" style="min-height:1.3em;margin:0"></p>
+          <button class="btn btn-primary btn-full mt" style="padding:.9rem" id="verifyBtn" type="submit">Verify</button>
+          <div class="row between small" style="margin-top:14px">
+            <button type="button" class="link-btn" id="changeBtn">Change number</button>
+            <button type="button" class="link-btn" id="resendBtn" disabled>Resend code</button>
+          </div>
+        </form>
+
+        <form id="nameForm" class="auth-step" hidden novalidate>
+          <h1 style="font-size:1.75rem" class="mb-xs">Nice to meet you</h1>
+          <p class="mb-lg" id="nameLead">What should we call you?</p>
+          <label class="form-label" for="fullName">Full name</label>
+          <input class="form-input mb-md" id="fullName" autocomplete="name" placeholder="e.g. Mutale Banda" maxlength="60" required>
+          <button class="btn btn-primary btn-full" style="padding:.9rem" type="submit">Continue</button>
+        </form>
+      </div>
+
+      <p class="text-center small mt" style="color:var(--ink-3)" id="demoNote">Demo build: the code arrives as a simulated SMS on this screen.</p>
+    </div>
+  </main>
+
+  <div class="sms" id="sms" role="status" aria-live="polite">
+    <div class="app-ic"><svg class="i"><use href="icons.svg#wrench"/></svg></div>
+    <div class="grow">
+      <div class="row between"><b>Messages · QuickFix</b><small>now</small></div>
+      <p id="smsText"></p>
+      <small>Tap to fill the code</small>
+    </div>
+  </div>
+
+  <script src="js/login.js"></script>
+  <script src="js/pwa.js" defer></script>
+</body>
+</html>

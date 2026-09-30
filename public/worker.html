@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="QuickFix">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>Technician | QuickFix</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="app-body">
+  <div class="app">
+    <div id="map" class="map"></div>
+    <header class="topbar">
+      <label class="pill" id="onlinePill" title="Go online to receive jobs">
+        <span class="dot"></span><span id="onlineLabel">Offline</span>
+        <span class="switch"><input type="checkbox" id="onlineToggle" aria-label="Go online"><span></span></span>
+      </label>
+      <div class="row" style="gap:8px">
+        <button class="pill avatar-btn" id="voicePill" aria-label="Voice guidance" hidden></button>
+        <button class="pill money" id="walletPill" aria-label="Wallet"></button>
+        <button class="pill avatar-btn" id="menuBtn" aria-label="Account menu"></button>
+      </div>
+    </header>
+    <section class="sheet" id="sheet" aria-live="polite"></section>
+  </div>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+  <script src="js/worker.js"></script>
+  <script src="js/pwa.js" defer></script>
+</body>
+</html>

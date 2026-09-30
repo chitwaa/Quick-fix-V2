@@ -1,0 +1,7 @@
+node_modules
+public/js
+.vercel
+.env
+.env.local
+.data
+*.log

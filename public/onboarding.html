@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="QuickFix - Register as a verified technician.">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="QuickFix">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>Technician Registration | QuickFix</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="doc-body">
+  <main class="main-content">
+    <div class="container-sm" id="wizardContainer" style="max-width:640px">
+
+      <a href="worker.html" class="back-link"><svg class="i"><use href="icons.svg#arrow-left"/></svg> Back</a>
+
+      <div class="wizard-head">
+        <span class="badge badge-primary">TECHNICIAN VERIFICATION</span>
+        <h1>Register as a technician</h1>
+        <p>Complete the steps below to submit your application for review.</p>
+      </div>
+
+      <!-- Step indicator -->
+      <div class="card mb-lg step-indicator" id="stepIndicator">
+        <div class="step-dot active" data-step="1"><span class="badge badge-primary">1</span><small>Personal</small></div>
+        <div class="step-line"></div>
+        <div class="step-dot" data-step="2"><span class="badge badge-primary">2</span><small>Professional</small></div>
+        <div class="step-line"></div>
+        <div class="step-dot" data-step="3"><span class="badge badge-primary">3</span><small>Documents</small></div>
+        <div class="step-line"></div>
+        <div class="step-dot" data-step="4"><span class="badge badge-primary">4</span><small>Review</small></div>
+      </div>
+
+      <form id="regForm" novalidate>
+
+        <!-- STEP 1 — Personal Information -->
+        <section class="card form-step" data-step="1">
+          <h2 class="mb-md">Personal Information</h2>
+          <div class="stack">
+            <div class="form-group">
+              <label class="form-label" for="fullName">Full Name</label>
+              <input class="form-input" type="text" id="fullName" required>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="phone">Phone Number</label>
+                <input class="form-input" type="tel" id="phone" readonly required>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="email">Email (optional)</label>
+                <input class="form-input" type="email" id="email">
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="nrcNumber">NRC / National ID Number</label>
+                <input class="form-input" type="text" id="nrcNumber" placeholder="XXXXXX/XX/X" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="dob">Date of Birth</label>
+                <input class="form-input" type="date" id="dob" required>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="address">Residential Address</label>
+              <input class="form-input" type="text" id="address" required>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="province">Province</label>
+                <select class="form-select" id="province" required>
+                  <option value="">Select province</option>
+                  <option>Central</option><option>Copperbelt</option><option>Eastern</option>
+                  <option>Luapula</option><option>Lusaka</option><option>Muchinga</option>
+                  <option>Northern</option><option>North-Western</option><option>Southern</option><option>Western</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="city">City / Town</label>
+                <input class="form-input" type="text" id="city" required>
+              </div>
+            </div>
+          </div>
+          <div class="step-actions">
+            <span></span>
+            <button type="button" class="btn btn-primary" data-next>Continue</button>
+          </div>
+        </section>
+
+        <!-- STEP 2 — Professional Information -->
+        <section class="card form-step" data-step="2" hidden>
+          <h2 class="mb-md">Professional Information</h2>
+          <div class="stack">
+            <div class="form-group">
+              <label class="form-label">Your trade(s) - pick one or more</label>
+              <div class="chip-pick" id="tradePick"></div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="experience">Years of Experience</label>
+                <input class="form-input" type="number" id="experience" min="0" max="60" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="serviceAreas">Service Areas</label>
+                <input class="form-input" type="text" id="serviceAreas" placeholder="e.g. Kafue, Chilanga">
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="skills">Skills / Specializations</label>
+              <input class="form-input" type="text" id="skills" placeholder="e.g. Pipe fitting, leak detection">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="bio">Professional Biography</label>
+              <textarea class="form-textarea" id="bio" rows="3" required></textarea>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="prevWork">Previous Work Experience</label>
+              <textarea class="form-textarea" id="prevWork" rows="3"></textarea>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="rates">Service Charges / Rates</label>
+              <input class="form-input" type="text" id="rates" placeholder="e.g. From K150">
+            </div>
+          </div>
+          <div class="step-actions">
+            <button type="button" class="btn btn-secondary" data-back>Back</button>
+            <button type="button" class="btn btn-primary" data-next>Continue</button>
+          </div>
+        </section>
+
+        <!-- STEP 3 — Verification Documents -->
+        <section class="card form-step" data-step="3" hidden>
+          <h2 class="mb-xs">Required Verification Documents</h2>
+          <p class="mb-md">Accepted formats: JPG, PNG, PDF.</p>
+
+          <div class="stack" id="uploadList">
+            <!-- upload rows injected by JS -->
+          </div>
+
+          <div class="step-actions">
+            <button type="button" class="btn btn-secondary" data-back>Back</button>
+            <button type="button" class="btn btn-primary" data-next>Continue</button>
+          </div>
+        </section>
+
+        <!-- STEP 4 — Review -->
+        <section class="card form-step" data-step="4" hidden>
+          <h2 class="mb-md">Review Application</h2>
+
+          <div class="review-block">
+            <h3 class="mb-sm">Personal Information</h3>
+            <div class="review-grid" id="reviewPersonal"></div>
+          </div>
+
+          <div class="review-block">
+            <h3 class="mb-sm">Professional Information</h3>
+            <div class="review-grid" id="reviewProfessional"></div>
+          </div>
+
+          <div class="review-block">
+            <h3 class="mb-sm">Uploaded Documents</h3>
+            <div class="review-docs" id="reviewDocs"></div>
+          </div>
+
+          <div class="stack mb-md" style="margin-top:var(--space-lg);">
+            <label class="check-row"><input type="checkbox" id="confirm1" required> I confirm that the information provided is accurate.</label>
+            <label class="check-row"><input type="checkbox" id="confirm2" required> I confirm that the uploaded documents belong to me.</label>
+            <label class="check-row"><input type="checkbox" id="confirm3" required> I agree to the technician verification requirements.</label>
+          </div>
+
+          <div class="step-actions">
+            <button type="button" class="btn btn-secondary" data-back>Back</button>
+            <button type="submit" class="btn btn-primary" id="submitBtn">Submit for Verification</button>
+          </div>
+        </section>
+
+      </form>
+
+      <!-- Confirmation screen -->
+      <div class="card stack-center" id="confirmScreen" hidden>
+        <div class="icon-badge green"><svg class="i"><use href="icons.svg#check"/></svg></div>
+        <h1 style="font-size:1.6rem;margin-bottom:8px">Application submitted</h1>
+        <p class="mb-lg">Your technician application has been submitted successfully and is now waiting for administrator review.</p>
+        <div class="mb-lg" style="width:100%;background:var(--surface-2);border-radius:14px;padding:16px">
+          <p style="font-size:.72rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin-bottom:4px">Application ID</p>
+          <strong id="confirmAppId" style="font-size:1.15rem">TECH-2026-00000</strong>
+          <div class="mt-sm"><span class="badge badge-warning" id="confirmStatus">Under review</span></div>
+        </div>
+        <a href="worker.html" class="btn btn-primary btn-full">Go to my dashboard</a>
+      </div>
+
+    </div>
+  </main>
+
+  <footer class="footer">
+    <p>© 2026 QuickFix. Connecting customers with skilled technicians.</p>
+  </footer>
+
+  <style>
+    .wizard-head { text-align: left; margin-bottom: var(--space-lg); }
+    .wizard-head h1 { font-size: 1.75rem; margin: 10px 0 4px; }
+    .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-md); }
+    @media (max-width: 560px) { .form-row { grid-template-columns: 1fr; } }
+    .form-textarea { resize: vertical; }
+    .form-select { appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%234b5567' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 14px center; padding-right: 2.4rem; }
+
+    .step-indicator { display: flex; align-items: center; padding: var(--space-md) var(--space-lg); }
+    .step-dot { display: flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: 0.82rem; font-weight: 600; transition: color var(--t); }
+    .step-dot .badge { width: 26px; height: 26px; padding: 0; justify-content: center; background: var(--surface-2); color: var(--ink-3); font-size: 0.75rem; letter-spacing: 0; transition: background var(--t), color var(--t); }
+    .step-dot.active { color: var(--ink); }
+    .step-dot.active .badge { background: var(--blue); color: #fff; }
+    .step-dot.done { color: var(--ink-2); }
+    .step-dot.done .badge { background: var(--blue-50); color: var(--blue-600); }
+    .step-line { flex: 1; height: 2px; background: var(--line); margin: 0 10px; border-radius: 2px; }
+    @media (max-width: 560px) { .step-dot small { display: none; } .step-line { margin: 0 6px; } }
+
+    .form-step { animation: viewIn 300ms var(--ease) both; }
+    .form-step h2 { margin-bottom: var(--space-md); font-size: 1.25rem; }
+    .step-actions { display: flex; justify-content: space-between; align-items: center; margin-top: var(--space-lg); padding-top: var(--space-lg); border-top: 1px solid var(--line); }
+    .step-actions .btn { min-width: 120px; }
+
+    .chip-pick { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip-pick button { display: inline-flex; align-items: center; gap: 8px; font: inherit; font-size: 0.86rem; font-weight: 600; padding: 9px 14px 9px 10px; color: var(--ink-2); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 999px; cursor: pointer; transition: all var(--t) var(--ease); }
+    .chip-pick button:hover { border-color: var(--blue); color: var(--blue); }
+    .chip-pick button.on { color: #fff; background: var(--blue); border-color: var(--blue); }
+
+    .upload-row { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-md); background: var(--surface); transition: border-color var(--t); }
+    .upload-row:hover { border-color: var(--line-strong); }
+    .upload-row-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 10px; }
+    .upload-row-head strong { font-size: 0.88rem; }
+    .upload-row-head small { color: var(--ink-3); font-size: 0.75rem; white-space: nowrap; }
+    .upload-dropzone { display: flex; align-items: center; justify-content: center; gap: 8px; border: 1.5px dashed var(--line-strong); border-radius: var(--radius); padding: 14px; font-size: 0.84rem; font-weight: 500; color: var(--ink-2); cursor: pointer; transition: all var(--t) var(--ease); }
+    .upload-dropzone:hover { border-color: var(--blue); color: var(--blue); background: var(--blue-50); }
+    .upload-thumbs-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .upload-thumbs-row:not(:empty) { margin-top: 10px; }
+    .upload-thumbs-row .upload-thumb-item { position: relative; animation: pop 260ms var(--ease) both; }
+    .upload-thumbs-row .upload-thumb-item > img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); flex: none; }
+    .upload-thumb { width: 56px; height: 56px; border-radius: 8px; background: var(--surface-2); display: flex; align-items: center; justify-content: center; font-size: 0.7rem; font-weight: 700; color: var(--ink-2); flex: none; }
+    .upload-meta { flex: 1; min-width: 0; }
+    .upload-meta strong { display: block; font-size: 0.84rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .upload-meta small { color: var(--green); font-size: 0.75rem; font-weight: 500; }
+    .upload-remove { background: none; border: 0; color: var(--red); font: inherit; font-size: 0.78rem; cursor: pointer; font-weight: 600; }
+    .upload-thumbs-row .remove-x { position: absolute; top: -7px; right: -7px; width: 20px; height: 20px; border-radius: 50%; background: var(--ink); color: #fff; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+    .upload-thumbs-row .remove-x .i { width: 11px; height: 11px; stroke-width: 2.5; }
+
+    .review-block { margin-bottom: var(--space-lg); padding-bottom: var(--space-lg); border-bottom: 1px solid var(--line); }
+    .review-block:last-of-type { border-bottom: 0; }
+    .review-block h3 { margin-bottom: 12px; }
+    .review-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 20px; }
+    @media (max-width: 560px) { .review-grid { grid-template-columns: 1fr; } }
+    .review-grid div span { display: block; color: var(--ink-3); font-size: 0.74rem; }
+    .review-grid div strong { font-size: 0.88rem; word-break: break-word; }
+    .review-docs { display: flex; flex-wrap: wrap; gap: 8px; }
+    .review-doc-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; font-size: 0.78rem; font-weight: 500; background: var(--surface-2); color: var(--ink-3); }
+    .review-doc-chip.ok { background: var(--green-50); color: var(--green); }
+    .review-doc-chip .i { width: 13px; height: 13px; stroke-width: 2.4; }
+
+    .check-row { display: flex; align-items: flex-start; gap: 10px; font-size: 0.88rem; color: var(--ink); cursor: pointer; }
+    .check-row input { margin-top: 3px; accent-color: var(--blue); width: 16px; height: 16px; flex: none; }
+    .badge-warning { background: var(--amber-50); color: var(--amber); }
+    .mt-sm { margin-top: var(--space-sm); }
+    .stack > .form-group, .form-row > .form-group { margin-bottom: 0; }
+    .form-row { margin: 0; }
+  </style>
+
+  <script src="js/onboarding.js"></script>
+  <script src="js/pwa.js" defer></script>
+</body>
+</html>

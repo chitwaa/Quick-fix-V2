@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#ffffff">
+  <title>QuickFix</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="app.css">
+  <noscript><meta http-equiv="refresh" content="0; url=index.html"></noscript>
+</head>
+<body class="doc-body">
+  <main class="main-content" style="justify-content:center">
+    <div class="logo-mark" style="width:56px;height:56px;border-radius:16px"><svg class="i" style="width:28px;height:28px" aria-hidden="true"><use href="icons.svg#wrench"/></svg></div>
+    <div class="spinner" style="margin-top:20px"></div>
+  </main>
+  <script>
+    // Installed-app entry point: open straight into the user's dashboard if they're signed in.
+    (function () {
+      var target = "index.html";
+      try {
+        var raw = localStorage.getItem("qf_user") || sessionStorage.getItem("qf_user");
+        var token = localStorage.getItem("qf_token") || sessionStorage.getItem("qf_token");
+        if (raw && token) {
+          var role = JSON.parse(raw).role;
+          target = role === "worker" ? "worker.html" : role === "admin" ? "admin.html" : "customer.html";
+        }
+      } catch (e) {}
+      location.replace(target);
+    })();
+  </script>
+</body>
+</html>
