@@ -1,6 +1,6 @@
 # QuickFix
 
-On-demand skilled workers, Yango-style. Customers request a plumber, electrician, mechanic and so on. The nearest verified technician is matched, accepts, and the customer watches them arrive live with distance and ETA. **Money sits in the technician's QuickFix wallet, and QuickFix keeps a commission on every job.**
+On-demand skilled workers, Yango-style. Customers request a plumber, electrician, carpenter, painter or welder. The nearest verified technician is matched, accepts, and the customer watches them arrive live with distance and ETA. **Money sits in the technician's QuickFix wallet, and QuickFix keeps a commission on every job.**
 
 ## What's in the box
 
