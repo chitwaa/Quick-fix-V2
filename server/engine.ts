@@ -6,7 +6,7 @@ import type {
   Payment,
   Worker,
 } from "../shared/types";
-import type { DB } from "./store";
+import { addLedger, jobRowKey, msgPrefix, padTime, queueRow, userJobPrefix, type DB } from "./store";
 import { haversineKm, round2, roadKm } from "./geo";
 import { skillById } from "./skills";
 
@@ -20,6 +20,10 @@ export const cfg = () => ({
   /** Only technicians this close (straight line) to the job are notified. */
   radiusKm: Number(process.env.MATCH_RADIUS_KM ?? 5),
   heartbeatMs: 90_000,
+  /** Finished jobs (paid or cancelled) leave the hot document after this long and live in their own rows. */
+  archiveAfterMs: Number(process.env.ARCHIVE_AFTER_MIN ?? 15) * 60_000,
+  /** A request nobody came back to (stuck on "no technician available") is cancelled after this long. */
+  staleRequestMs: Number(process.env.STALE_REQUEST_MIN ?? 120) * 60_000,
 });
 
 export const ACTIVE = ["negotiating", "accepted", "arrived", "in_progress"] as const;
@@ -39,9 +43,13 @@ export function activeJobFor(db: DB, workerId: string): Job | undefined {
   return Object.values(db.jobs).find((j) => j.worker_id === workerId && (isActive(j.status) || j.status === "completed"));
 }
 
-export function workerPosition(db: DB, job: Job): LatLng | undefined {
-  return job.worker_id ? db.workers[job.worker_id]?.location : undefined;
+/** A technician's last known position (from their presence row), without the timestamp. */
+export function positionOf(db: DB, workerId: string | undefined): LatLng | undefined {
+  const p = workerId ? db.presence[workerId] : undefined;
+  return p ? { lat: p.lat, lng: p.lng } : undefined;
 }
+
+export const workerPosition = (db: DB, job: Job): LatLng | undefined => positionOf(db, job.worker_id);
 
 const searchStart = (job: Job) => job.search_started_at ?? job.created_at;
 export const searchExpiresAt = (job: Job) => searchStart(job) + cfg().searchWindowMs;
@@ -53,19 +61,20 @@ export const searchExpiresAt = (job: Job) => searchStart(job) + cfg().searchWind
 export function eligibleWorkers(db: DB, job: Job, now: number): Worker[] {
   const c = cfg();
   const busy = busyWorkerIds(db);
-  return Object.values(db.workers).filter(
-    (w) =>
+  return Object.values(db.workers).filter((w) => {
+    const p = db.presence[w.user_id];
+    return (
       w.verification_status === "verified" &&
       w.is_available &&
       w.user_id !== job.customer_id &&
       w.skill_ids.includes(job.skill_id) &&
       !job.tried.includes(w.user_id) &&
       !busy.has(w.user_id) &&
-      !!w.location &&
-      !!w.location_at &&
-      now - w.location_at <= c.heartbeatMs &&
-      haversineKm(w.location, job.location) <= c.radiusKm,
-  );
+      !!p &&
+      now - p.at <= c.heartbeatMs &&
+      haversineKm(p, job.location) <= c.radiusKm
+    );
+  });
 }
 
 export const isEligible = (db: DB, job: Job, workerId: string, now: number) =>
@@ -76,7 +85,7 @@ export function acceptJob(db: DB, job: Job, workerId: string, start: LatLng | un
   job.status = "negotiating";
   job.worker_id = workerId;
   job.accepted_at = at;
-  job.worker_start = start ?? db.workers[workerId]?.location ?? job.location;
+  job.worker_start = start ?? positionOf(db, workerId) ?? job.location;
 }
 
 /** Takes the job back from its technician and puts it out to the others, clearing everything agreed with that technician. */
@@ -91,7 +100,9 @@ export function releaseJob(db: DB, job: Job, now: number) {
   job.final_price = undefined;
   job.price_agreed_at = undefined;
   job.search_started_at = now;
-  delete db.messages[job.id];
+  // The conversation belonged to the technician who left; the next one starts fresh.
+  job.msgs = undefined;
+  queueRow(db, "after", { del: msgPrefix(job.id) });
 }
 
 /** Lazily advances a job's state machine. Returns true when the job was modified. */
@@ -115,7 +126,8 @@ export function advanceJob(db: DB, job: Job, now: number): boolean {
   const w = job.worker_id ? db.workers[job.worker_id] : undefined;
   if (!w) return dirty;
 
-  if (job.status === "accepted" && w.location && haversineKm(w.location, job.location) < 0.06) {
+  const here = positionOf(db, w.user_id);
+  if (job.status === "accepted" && here && haversineKm(here, job.location) < 0.06) {
     job.status = "arrived";
     job.arrived_at = now;
     dirty = true;
@@ -157,7 +169,7 @@ export function jobView(db: DB, job: Job, now: number, viewer: "customer" | "wor
     proposal: job.proposal ? { price: job.proposal.price, by: job.proposal.by } : undefined,
     agreed_price: job.agreed_price,
     notified: job.status === "searching" ? eligibleWorkers(db, job, now).length : undefined,
-    chat_count: (db.messages[job.id] ?? []).filter((m) => m.from !== viewer).length,
+    chat_count: job.msgs ? (viewer === "customer" ? job.msgs.worker : viewer === "worker" ? job.msgs.customer : job.msgs.customer + job.msgs.worker) : 0,
   };
   const w = job.worker_id ? db.workers[job.worker_id] : undefined;
   const wu = job.worker_id ? db.users[job.worker_id] : undefined;
@@ -181,14 +193,14 @@ export function jobView(db: DB, job: Job, now: number, viewer: "customer" | "wor
     const cu = db.users[job.customer_id];
     if (cu) view.customer = { name: cu.full_name };
   }
-  if (job.payment_id) view.payment = db.payments[job.payment_id];
+  if (job.payment) view.payment = job.payment;
   return view;
 }
 
 export function offerView(db: DB, job: Job, worker: Worker, now: number): OfferView | undefined {
   if (!isEligible(db, job, worker.user_id, now)) return undefined;
   const skill = skillById(job.skill_id)!;
-  const from = worker.location ?? job.location;
+  const from = positionOf(db, worker.user_id) ?? job.location;
   const km = roadKm(from, job.location);
   const cu = db.users[job.customer_id];
   return {
@@ -228,19 +240,82 @@ export function payJob(db: DB, job: Job, now: number): Payment {
     transaction_reference: `QF-${Math.floor(Math.random() * 9e8 + 1e8)}`,
     paid_at: now,
   };
-  db.payments[id] = payment;
+  job.payment = payment;
+  job.status = "paid";
+
   worker.wallet_balance = round2(worker.wallet_balance + payout);
-  db.walletTx.push({
+  worker.total_earned = round2((worker.total_earned ?? 0) + payout);
+  worker.total_commission = round2((worker.total_commission ?? 0) + commission);
+  worker.jobs_paid = (worker.jobs_paid ?? 0) + 1;
+  const day = new Date(now).toISOString().slice(0, 10);
+  const today = worker.today?.day === day ? worker.today : { day, earnings: 0, commission: 0, jobs: 0 };
+  today.earnings = round2(today.earnings + payout);
+  today.commission = round2(today.commission + commission);
+  today.jobs += 1;
+  worker.today = today;
+
+  // Running totals for the admin dashboard, so it never scans history.
+  const st = db.stats;
+  st.gmv = round2(st.gmv + total);
+  st.commission = round2(st.commission + commission);
+  st.payouts = round2(st.payouts + payout);
+  st.jobs_paid += 1;
+  st.recent.unshift({
+    id,
+    job_id: job.id,
+    paid_at: now,
+    worker_name: db.users[worker.user_id]?.full_name ?? "",
+    skill_name: skillById(job.skill_id)?.name ?? "",
+    total_amount: total,
+    commission_amount: commission,
+    worker_payout_amount: payout,
+    payment_method: payment.payment_method,
+  });
+  st.recent.length = Math.min(st.recent.length, 20);
+
+  addLedger(db, worker.user_id, {
     id: `tx_${id}`,
-    worker_id: worker.user_id,
-    type: "earning",
+    kind: "earning",
     amount: payout,
     balance_after: worker.wallet_balance,
     job_id: job.id,
     description: `Job payment K${total.toFixed(2)} less ${(job.commission_rate_applied * 100).toFixed(0)}% commission`,
     created_at: now,
   });
-  job.status = "paid";
-  job.payment_id = id;
   return payment;
+}
+
+/** When a job reached its end (paid or cancelled), or undefined while it is still open. */
+export const finishedAt = (job: Job): number | undefined => (job.status === "paid" ? job.payment?.paid_at : job.status === "cancelled" ? job.cancelled_at : undefined);
+
+/** Writes a finished job to its own row (plus an index entry for each person on it) and drops it from the hot document. */
+export function archiveJob(db: DB, job: Job, done: number) {
+  queueRow(db, "before", { put: jobRowKey(job.id), value: JSON.stringify(job) });
+  for (const who of new Set([job.customer_id, job.worker_id].filter(Boolean) as string[])) {
+    queueRow(db, "before", { put: `${userJobPrefix(who)}${padTime(done)}:${job.id}`, value: job.id });
+  }
+  delete db.jobs[job.id];
+}
+
+/**
+ * Moves old finished jobs out of the hot document into their own rows (plus a per-person index for history), and
+ * cancels requests nobody came back to. The archive rows are idempotent and written before the hot document is saved,
+ * so a lost save just means the next request does it again. Returns true when the hot document changed.
+ */
+export function compactJobs(db: DB, now: number): boolean {
+  const c = cfg();
+  let changed = false;
+  for (const job of Object.values(db.jobs)) {
+    if (job.status === "unmatched" && now - (job.search_started_at ?? job.created_at) > c.staleRequestMs) {
+      job.status = "cancelled";
+      job.cancelled_at = now;
+      job.cancel_reason = "Expired";
+      changed = true;
+    }
+    const done = finishedAt(job);
+    if (done === undefined || now - done <= c.archiveAfterMs) continue;
+    archiveJob(db, job, done);
+    changed = true;
+  }
+  return changed;
 }

@@ -7,7 +7,7 @@
     "build": "node scripts/build-client.mjs",
     "dev": "tsx scripts/dev.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx scripts/e2e.ts",
+    "test": "tsx scripts/e2e.ts && tsx scripts/storage-test.ts",
     "icons": "node scripts/make-icons.mjs",
     "test:supabase": "tsx scripts/e2e-supabase.ts"
   },

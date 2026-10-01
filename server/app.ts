@@ -2,22 +2,47 @@ import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import type {
   ChatMessage,
   CustomerProfile,
+  CustomerTx,
   PlatformEarnings,
   Job,
   LatLng,
   Role,
   User,
   WalletSummary,
+  WalletTx,
   Worker,
   WorkerDoc,
 } from "../shared/types";
-import { getDoc, loadDB, putDoc, saveDB, storeMode, type DB } from "./store";
+import {
+  addLedger,
+  flushRows,
+  queuedOps,
+  getDoc,
+  jobRowKey,
+  loadDB,
+  msgKey,
+  msgPrefix,
+  putDoc,
+  putPresence,
+  queueRow,
+  recentLedger,
+  rowGet,
+  rowGetMany,
+  rowScan,
+  saveDB,
+  storeMode,
+  userJobPrefix,
+  type DB,
+  type LedgerEntry,
+} from "./store";
 import { demoOtp, ensureSeed, hashCode, normalizeZm, setLoginCode } from "./seed";
 import { REQUIRED_DOCS, SKILLS, skillById } from "./skills";
 import { haversineKm, round2 } from "./geo";
 import {
   activeJobFor,
   busyWorkerIds,
+  compactJobs,
+  positionOf,
   releaseJob,
   advanceAll,
   acceptJob,
@@ -66,8 +91,8 @@ interface Ctx {
 const SECRET = () => process.env.SESSION_SECRET || "quickfix-dev-secret-change-me";
 const b64 = (s: string) => Buffer.from(s).toString("base64url");
 
-function signToken(uid: string, now: number): string {
-  const payload = b64(JSON.stringify({ uid, exp: now + IDLE_MS() }));
+function signToken(uid: string, now: number, role?: Role): string {
+  const payload = b64(JSON.stringify({ uid, role, exp: now + IDLE_MS() }));
   const sig = createHmac("sha256", SECRET()).update(payload).digest("base64url");
   return `${payload}.${sig}`;
 }
@@ -75,7 +100,7 @@ function signToken(uid: string, now: number): string {
 /** A session lasts this long without activity. The app refreshes it while the person is actually using it. */
 const IDLE_MS = () => Number(process.env.SESSION_IDLE_MIN ?? 30) * 60_000;
 
-function readToken(token: string | undefined, now: number): { uid: string; exp: number } | undefined {
+function readToken(token: string | undefined, now: number): { uid: string; exp: number; role?: Role } | undefined {
   if (!token) return undefined;
   const [payload, sig] = token.split(".");
   if (!payload || !sig) return undefined;
@@ -84,10 +109,10 @@ function readToken(token: string | undefined, now: number): { uid: string; exp: 
   const b = Buffer.from(expect);
   if (a.length !== b.length || !timingSafeEqual(a, b)) return undefined;
   try {
-    const { uid, exp } = JSON.parse(Buffer.from(payload, "base64url").toString());
+    const { uid, exp, role } = JSON.parse(Buffer.from(payload, "base64url").toString());
     // Expired, or issued under the old long-lived policy (more than one idle window into the future): sign in again.
     if (!(exp > now) || exp - now > IDLE_MS() + 5000) return undefined;
-    return { uid, exp };
+    return { uid, exp, role };
   } catch {
     return undefined;
   }
@@ -120,6 +145,13 @@ function needWorker(c: Ctx): Worker {
   return w;
 }
 
+/** Records a technician's position. Saved to their own row once the request succeeds; the hot document isn't touched. */
+function setPresence(c: Ctx, workerId: string, p: LatLng) {
+  const at = { lat: p.lat, lng: p.lng, at: c.now };
+  c.db.presence[workerId] = at;
+  queueRow(c.db, "after", { put: `presence:${workerId}`, value: JSON.stringify(at) });
+}
+
 function loc(v: any): LatLng {
   const lat = Number(v?.lat);
   const lng = Number(v?.lng);
@@ -137,18 +169,37 @@ const isUpload = (v: unknown): v is string => typeof v === "string" && v.length 
 
 const str = (v: unknown, max = 200) => String(v ?? "").trim().slice(0, max);
 
-function walletSummary(db: DB, w: Worker): WalletSummary {
-  const pays = Object.values(db.payments).filter((p) => p.worker_id === w.user_id);
+const asWalletTx = (workerId: string) => (e: LedgerEntry): WalletTx => ({
+  id: e.id,
+  worker_id: workerId,
+  type: e.kind === "earning" ? "earning" : "withdrawal",
+  amount: e.amount,
+  balance_after: e.balance_after,
+  job_id: e.job_id ?? "",
+  description: e.description,
+  created_at: e.created_at,
+});
+
+const asCustomerTx = (userId: string) => (e: LedgerEntry): CustomerTx => ({
+  id: e.id,
+  user_id: userId,
+  type: e.kind === "deposit" || e.kind === "withdrawal" ? e.kind : "payment",
+  amount: e.amount,
+  balance_after: e.balance_after,
+  job_id: e.job_id,
+  description: e.description,
+  created_at: e.created_at,
+});
+
+/** Totals come from the running figures on the technician; only the recent history is read from the ledger rows. */
+async function walletSummary(db: DB, w: Worker): Promise<WalletSummary> {
   return {
     balance: w.wallet_balance,
-    total_earned: round2(pays.reduce((s, p) => s + p.worker_payout_amount, 0)),
-    total_commission: round2(pays.reduce((s, p) => s + p.commission_amount, 0)),
-    jobs_paid: pays.length,
-    total_withdrawn: round2(-db.walletTx.filter((t) => t.worker_id === w.user_id && t.type === "withdrawal").reduce((s, t) => s + t.amount, 0)),
-    transactions: db.walletTx
-      .filter((t) => t.worker_id === w.user_id)
-      .sort((a, b) => b.created_at - a.created_at)
-      .slice(0, 50),
+    total_earned: w.total_earned ?? 0,
+    total_commission: w.total_commission ?? 0,
+    jobs_paid: w.jobs_paid ?? 0,
+    total_withdrawn: w.total_withdrawn ?? 0,
+    transactions: (await recentLedger(db, w.user_id, 50)).map(asWalletTx(w.user_id)),
   };
 }
 
@@ -162,6 +213,27 @@ function getJob(c: Ctx, id: string): Job {
   const job = c.db.jobs[id];
   if (!job) throw new HttpError(404, "Job not found");
   return job;
+}
+
+/** An open job from the hot document, or a finished one from its archive row. */
+async function jobAny(c: Ctx, id: string): Promise<{ job: Job; archived: boolean }> {
+  const hot = c.db.jobs[id];
+  if (hot) return { job: hot, archived: false };
+  const raw = await rowGet(jobRowKey(id));
+  if (!raw) throw new HttpError(404, "Job not found");
+  return { job: JSON.parse(raw) as Job, archived: true };
+}
+
+/** A person's finished jobs, newest first: recent ones from the hot document, older ones from the archive. */
+async function finishedJobs(c: Ctx, userId: string, role: "customer" | "worker", limit = 30): Promise<Job[]> {
+  const mine = (j: Job) => (role === "customer" ? j.customer_id : j.worker_id) === userId;
+  const hot = Object.values(c.db.jobs).filter((j) => mine(j) && !isOpen(j.status));
+  const ids = (await rowScan(userJobPrefix(userId), { desc: true, limit }))
+    .map((r) => r.value)
+    .filter((id) => !c.db.jobs[id]);
+  const rows = await rowGetMany(ids.map(jobRowKey));
+  const archived = ids.map((id) => rows.get(jobRowKey(id))).filter((v): v is string => !!v).map((v) => JSON.parse(v) as Job).filter(mine);
+  return [...hot, ...archived].sort((a, b) => b.created_at - a.created_at).slice(0, limit);
 }
 
 /* -------------------------------------------------------------- routes */
@@ -216,7 +288,7 @@ route("POST", "/api/auth/register", (c) => {
   const user: User = { id: uid("u"), phone, full_name: name, role, is_phone_verified: true, created_at: c.now };
   c.db.users[user.id] = user;
   c.dirty = true;
-  return { token: signToken(user.id, c.now), user: publicUser(user) };
+  return { token: signToken(user.id, c.now, user.role), user: publicUser(user) };
 });
 
 /** Checks a secret against a user's stored hash, counting failures and locking the account after too many. */
@@ -247,7 +319,7 @@ route("POST", "/api/auth/login", (c) => {
   if (!phone) throw bad("Invalid phone number");
   const user = findByPhone(c.db, phone);
   if (!user || user.role === "admin" || String(c.body?.code ?? "").trim() !== demoOtp()) throw bad("That code is not correct");
-  return { token: signToken(user.id, c.now), user: publicUser(user) };
+  return { token: signToken(user.id, c.now, user.role), user: publicUser(user) };
 });
 
 /** Admins sign in with an email address and password only. */
@@ -255,7 +327,7 @@ route("POST", "/api/auth/admin-login", (c) => {
   const email = str(c.body?.email, 120).toLowerCase();
   const user = Object.values(c.db.users).find((u) => u.role === "admin" && u.email === email);
   checkSecret(c, user, String(c.body?.password ?? ""), () => bad("Incorrect email or password"));
-  return { token: signToken(user!.id, c.now), user: publicUser(user!) };
+  return { token: signToken(user!.id, c.now, user!.role), user: publicUser(user!) };
 });
 
 route("GET", "/api/me", (c) => {
@@ -285,24 +357,24 @@ route("GET", "/api/nearby", (c) => {
   const here = c.query.lat !== undefined && c.query.lng !== undefined ? loc({ lat: c.query.lat, lng: c.query.lng }) : undefined;
   const k = cfg();
   const busy = busyWorkerIds(c.db);
+  const at = (w: Worker) => c.db.presence[w.user_id];
   const online = Object.values(c.db.workers).filter(
     (w) =>
       w.is_available &&
       w.verification_status === "verified" &&
       !busy.has(w.user_id) &&
-      !!w.location &&
-      !!w.location_at &&
-      c.now - w.location_at <= k.heartbeatMs &&
+      !!at(w) &&
+      c.now - at(w).at <= k.heartbeatMs &&
       (!skill || w.skill_ids.includes(skill.id)),
   );
-  const inRange = (w: Worker) => !here || haversineKm(w.location as LatLng, here) <= k.radiusKm;
+  const inRange = (w: Worker) => !here || haversineKm(at(w), here) <= k.radiusKm;
   const tag = (id: string) => createHmac("sha256", SECRET()).update(`nearby:${id}`).digest("hex").slice(0, 10);
   const r3 = (n: number) => Math.round(n * 1000) / 1000;
   return {
     count: online.filter(inRange).length,
     technicians: online
-      .filter((w) => !here || haversineKm(w.location as LatLng, here) <= SHOW_KM)
-      .map((w) => ({ id: tag(w.user_id), lat: r3((w.location as LatLng).lat), lng: r3((w.location as LatLng).lng), skills: w.skill_ids, in_range: inRange(w) })),
+      .filter((w) => !here || haversineKm(at(w), here) <= SHOW_KM)
+      .map((w) => ({ id: tag(w.user_id), lat: r3(at(w).lat), lng: r3(at(w).lng), skills: w.skill_ids, in_range: inRange(w) })),
   };
 });
 
@@ -340,18 +412,14 @@ route("GET", "/api/jobs/active", (c) => {
   return { job: job ? jobView(c.db, job, c.now, "customer") : null };
 });
 
-route("GET", "/api/jobs", (c) => {
+route("GET", "/api/jobs", async (c) => {
   const u = needUser(c, "customer");
-  const jobs = Object.values(c.db.jobs)
-    .filter((j) => j.customer_id === u.id && !isOpen(j.status))
-    .sort((a, b) => b.created_at - a.created_at)
-    .slice(0, 30)
-    .map((j) => jobView(c.db, j, c.now, "customer"));
+  const jobs = (await finishedJobs(c, u.id, "customer")).map((j) => jobView(c.db, j, c.now, "customer"));
   return { jobs };
 });
 
-route("GET", "/api/jobs/:id", (c) => {
-  const job = getJob(c, c.params.id);
+route("GET", "/api/jobs/:id", async (c) => {
+  const { job } = await jobAny(c, c.params.id);
   workerCanSee(c, job);
   if (advanceAll(c.db, c.now)) c.dirty = true;
   return { job: jobView(c.db, job, c.now, c.user!.role === "customer" ? "customer" : "worker") };
@@ -392,10 +460,11 @@ route("POST", "/api/jobs/:id/pay", (c) => {
   const balance = u.wallet_balance ?? 0;
   if (balance < total) throw bad(`Your QuickFix balance is K${balance.toFixed(2)}. Top up K${round2(total - balance).toFixed(2)} to pay.`);
   u.wallet_balance = round2(balance - total);
-  c.db.customerTx.push({
+  u.trips = (u.trips ?? 0) + 1;
+  u.spent = round2((u.spent ?? 0) + total);
+  addLedger(c.db, u.id, {
     id: uid("ctx"),
-    user_id: u.id,
-    type: "payment",
+    kind: "payment",
     amount: -total,
     balance_after: u.wallet_balance,
     job_id: job.id,
@@ -407,9 +476,9 @@ route("POST", "/api/jobs/:id/pay", (c) => {
   return { job: jobView(c.db, job, c.now, "customer") };
 });
 
-route("POST", "/api/jobs/:id/rate", (c) => {
+route("POST", "/api/jobs/:id/rate", async (c) => {
   const u = needUser(c, "customer");
-  const job = getJob(c, c.params.id);
+  const { job, archived } = await jobAny(c, c.params.id);
   if (job.customer_id !== u.id) throw new HttpError(404, "Job not found");
   if (job.status !== "paid" || job.rating) throw bad("You can't rate this job");
   const stars = Math.round(Number(c.body?.rating));
@@ -422,6 +491,7 @@ route("POST", "/api/jobs/:id/rate", (c) => {
     w.total_ratings += 1;
     w.average_rating = round2(total / w.total_ratings);
   }
+  if (archived) queueRow(c.db, "after", { put: jobRowKey(job.id), value: JSON.stringify(job) }); // rated after it was archived
   c.dirty = true;
   return { job: jobView(c.db, job, c.now, "customer") };
 });
@@ -444,11 +514,12 @@ function chatSide(c: Ctx, job: Job): "customer" | "worker" {
   throw new HttpError(404, "Job not found");
 }
 
-route("GET", "/api/jobs/:id/messages", (c) => {
-  const job = getJob(c, c.params.id);
+route("GET", "/api/jobs/:id/messages", async (c) => {
+  const { job } = await jobAny(c, c.params.id);
   const me = chatSide(c, job);
   const after = Number(c.query.after) || 0;
-  const messages = (c.db.messages[job.id] ?? []).filter((m) => m.at > after).map((m) => ({ ...m, mine: m.from === me }));
+  const rows = await rowScan(msgPrefix(job.id), { after: after > 0 ? msgKey(job.id, after) : undefined, limit: 200 });
+  const messages = rows.map((r) => JSON.parse(r.value) as ChatMessage).map((m) => ({ ...m, mine: m.from === me }));
   return { messages };
 });
 
@@ -458,10 +529,14 @@ route("POST", "/api/jobs/:id/messages", (c) => {
   if (!CHAT_STATES.includes(job.status)) throw bad("Chat opens once a technician accepts the job");
   const text = maskContacts(str(c.body?.text, 500));
   if (!text) throw bad("Write a message first");
-  const list = (c.db.messages[job.id] ??= []);
-  const msg: ChatMessage = { id: uid("m"), from: me, text, at: Math.max(c.now, (list[list.length - 1]?.at ?? 0) + 1) };
-  list.push(msg);
-  if (list.length > 200) list.splice(0, list.length - 200);
+  // Messages live in their own rows; the job only keeps counts, so the hot document doesn't grow with every message.
+  const m = (job.msgs ??= { customer: 0, worker: 0, last_at: 0 });
+  if (m.customer + m.worker >= 1000) throw bad("This chat has reached its message limit");
+  const at = Math.max(c.now, m.last_at + 1);
+  m.last_at = at;
+  m[me] += 1;
+  const msg: ChatMessage = { id: uid("m"), from: me, text, at };
+  queueRow(c.db, "after", { put: msgKey(job.id, at), value: JSON.stringify(msg) });
   c.dirty = true;
   return { message: { ...msg, mine: true } };
 });
@@ -478,34 +553,33 @@ function heldFor(db: DB, userId: string): number {
   );
 }
 
-function customerProfile(db: DB, u: User): CustomerProfile {
-  const jobs = Object.values(db.jobs).filter((j) => j.customer_id === u.id && j.status === "paid");
+async function customerProfile(db: DB, u: User): Promise<CustomerProfile> {
   return {
     user: { id: u.id, phone: u.phone, full_name: u.full_name },
     joined: u.created_at,
     balance: u.wallet_balance ?? 0,
     held: heldFor(db, u.id),
-    trips: jobs.length,
-    spent: round2(jobs.reduce((s, j) => s + (db.payments[j.payment_id ?? ""]?.total_amount ?? 0), 0)),
-    transactions: db.customerTx.filter((t) => t.user_id === u.id).reverse().slice(0, 40), // newest first (the log is append-only)
+    trips: u.trips ?? 0,
+    spent: u.spent ?? 0,
+    transactions: (await recentLedger(db, u.id, 40)).map(asCustomerTx(u.id)),
   };
 }
 
-route("GET", "/api/customer/profile", (c) => customerProfile(c.db, needUser(c, "customer")));
+route("GET", "/api/customer/profile", async (c) => customerProfile(c.db, needUser(c, "customer")));
 
-route("POST", "/api/customer/deposit", (c) => {
+route("POST", "/api/customer/deposit", async (c) => {
   const u = needUser(c, "customer");
   const { amount, provider, to } = moneyArgs(c, "deposit");
   if (amount > 10_000) throw bad("The maximum single deposit is K10,000");
   if ((u.wallet_balance ?? 0) + amount > 50_000) throw bad("Your account can hold at most K50,000");
   u.wallet_balance = round2((u.wallet_balance ?? 0) + amount);
   const reference = `DP-${Math.floor(Math.random() * 9e8 + 1e8)}`;
-  c.db.customerTx.push({ id: uid("ctx"), user_id: u.id, type: "deposit", amount, balance_after: u.wallet_balance, description: `Deposit from ${provider} ${to} (${reference}, simulated)`, created_at: c.now });
+  addLedger(c.db, u.id, { id: uid("ctx"), kind: "deposit", amount, balance_after: u.wallet_balance, description: `Deposit from ${provider} ${to} (${reference}, simulated)`, created_at: c.now });
   c.dirty = true;
-  return { ok: true, reference, ...customerProfile(c.db, u) };
+  return { ok: true, reference, ...(await customerProfile(c.db, u)) };
 });
 
-route("POST", "/api/customer/withdraw", (c) => {
+route("POST", "/api/customer/withdraw", async (c) => {
   const u = needUser(c, "customer");
   const { amount, provider, to } = moneyArgs(c, "withdrawal");
   const held = heldFor(c.db, u.id);
@@ -513,9 +587,9 @@ route("POST", "/api/customer/withdraw", (c) => {
   if (amount > available) throw bad(held > 0 ? `K${held} is set aside for your current job. You can withdraw up to K${Math.max(0, available)}.` : "That is more than your QuickFix balance");
   u.wallet_balance = round2((u.wallet_balance ?? 0) - amount);
   const reference = `WD-${Math.floor(Math.random() * 9e8 + 1e8)}`;
-  c.db.customerTx.push({ id: uid("ctx"), user_id: u.id, type: "withdrawal", amount: -amount, balance_after: u.wallet_balance, description: `Withdrawal to ${provider} ${to} (${reference}, simulated)`, created_at: c.now });
+  addLedger(c.db, u.id, { id: uid("ctx"), kind: "withdrawal", amount: -amount, balance_after: u.wallet_balance, description: `Withdrawal to ${provider} ${to} (${reference}, simulated)`, created_at: c.now });
   c.dirty = true;
-  return { ok: true, reference, ...customerProfile(c.db, u) };
+  return { ok: true, reference, ...(await customerProfile(c.db, u)) };
 });
 
 /* worker */
@@ -570,6 +644,11 @@ route("POST", "/api/worker/apply", async (c) => {
     average_rating: 0,
     total_ratings: 0,
     total_jobs_completed: 0,
+    total_earned: existing?.total_earned ?? 0,
+    total_commission: existing?.total_commission ?? 0,
+    jobs_paid: existing?.jobs_paid ?? 0,
+    total_withdrawn: existing?.total_withdrawn ?? 0,
+    today: existing?.today,
     docs,
     next_of_kin: { name: kinName, relationship: kinRel, phone: kinPhone },
     details: {
@@ -597,20 +676,15 @@ route("GET", "/api/worker/state", (c) => {
   const offerJob = Object.values(c.db.jobs)
     .filter((j) => isEligible(c.db, j, u.id, c.now))
     .sort((a, b) => a.created_at - b.created_at)[0];
-  const startOfDay = new Date(c.now);
-  startOfDay.setHours(0, 0, 0, 0);
-  const today = Object.values(c.db.payments).filter((p) => p.worker_id === u.id && p.paid_at >= startOfDay.getTime());
+  const day = new Date(c.now).toISOString().slice(0, 10);
+  const today = w.today?.day === day ? w.today : { earnings: 0, commission: 0, jobs: 0 };
   return {
     user: publicUser(u),
     worker: { ...w, docs: w.docs.map(({ id, type, label, review_status, rejection_reason }) => ({ id, type, label, review_status, rejection_reason })) },
     now: c.now,
     active_job: active ? jobView(c.db, active, c.now, "worker") : null,
     offer: offerJob ? offerView(c.db, offerJob, w, c.now) : null,
-    today: {
-      earnings: round2(today.reduce((s, p) => s + p.worker_payout_amount, 0)),
-      commission: round2(today.reduce((s, p) => s + p.commission_amount, 0)),
-      jobs: today.length,
-    },
+    today: { earnings: today.earnings, commission: today.commission, jobs: today.jobs },
     config: { commission_rate: c.db.settings.commission_rate },
   };
 });
@@ -620,8 +694,7 @@ route("POST", "/api/worker/availability", (c) => {
   const online = !!c.body?.online;
   if (online) {
     if (w.verification_status !== "verified") throw new HttpError(403, "Your documents must be verified before you can go online");
-    w.location = loc(c.body?.location);
-    w.location_at = c.now;
+    setPresence(c, w.user_id, loc(c.body?.location));
     w.is_available = true;
   } else {
     if (activeJobFor(c.db, w.user_id)) throw bad("Finish your current job before going offline");
@@ -631,12 +704,10 @@ route("POST", "/api/worker/availability", (c) => {
   return { is_available: w.is_available };
 });
 
+/** (Normally answered by the fast path in handle(), which never loads the hot document.) */
 route("POST", "/api/worker/location", (c) => {
   const w = needWorker(c);
-  w.location = loc(c.body);
-  w.location_at = c.now;
-  c.dirty = true;
-  advanceAll(c.db, c.now);
+  setPresence(c, w.user_id, loc(c.body));
   return { ok: true };
 });
 
@@ -649,11 +720,8 @@ route("POST", "/api/worker/jobs/:id/accept", (c) => {
   if (job.status !== "searching") throw new HttpError(409, "Another technician accepted this job first");
   if (!isEligible(c.db, job, w.user_id, c.now)) throw new HttpError(409, "This request is no longer available to you");
   if (activeJobFor(c.db, w.user_id)) throw bad("You already have an active job");
-  const start = c.body?.location ? loc(c.body.location) : w.location;
-  if (start) {
-    w.location = start;
-    w.location_at = c.now;
-  }
+  const start = c.body?.location ? loc(c.body.location) : positionOf(c.db, w.user_id);
+  if (start) setPresence(c, w.user_id, start);
   acceptJob(c.db, job, w.user_id, start, c.now);
   c.dirty = true;
   return { job: jobView(c.db, job, c.now, "worker") };
@@ -746,11 +814,8 @@ route("POST", "/api/jobs/:id/price/accept", (c) => {
 route("POST", "/api/worker/jobs/:id/depart", (c) => {
   const { w, job } = workerJob(c, ["negotiating"]);
   if (job.agreed_price === undefined) throw bad("Agree a price with the customer first");
-  const start = c.body?.location ? loc(c.body.location) : w.location;
-  if (start) {
-    w.location = start;
-    w.location_at = c.now;
-  }
+  const start = c.body?.location ? loc(c.body.location) : positionOf(c.db, w.user_id);
+  if (start) setPresence(c, w.user_id, start);
   job.status = "accepted";
   job.departed_at = c.now;
   job.worker_start = start ?? job.location;
@@ -790,7 +855,7 @@ route("POST", "/api/worker/jobs/:id/complete", (c) => {
   return { job: jobView(c.db, job, c.now, "worker") };
 });
 
-route("GET", "/api/worker/wallet", (c) => {
+route("GET", "/api/worker/wallet", async (c) => {
   const w = needWorker(c);
   return walletSummary(c.db, w);
 });
@@ -810,24 +875,23 @@ function moneyArgs(c: Ctx, verb: string) {
 }
 
 /** Simulated payout: the wallet is debited immediately; no real money moves yet. */
-route("POST", "/api/worker/withdraw", (c) => {
+route("POST", "/api/worker/withdraw", async (c) => {
   const w = needWorker(c);
   const { amount, provider, to } = moneyArgs(c, "withdrawal");
   if (amount > w.wallet_balance) throw bad("That is more than your wallet balance");
   w.wallet_balance = round2(w.wallet_balance - amount);
   const reference = `WD-${Math.floor(Math.random() * 9e8 + 1e8)}`;
-  c.db.walletTx.push({
+  w.total_withdrawn = round2((w.total_withdrawn ?? 0) + amount);
+  addLedger(c.db, w.user_id, {
     id: uid("tx"),
-    worker_id: w.user_id,
-    type: "withdrawal",
+    kind: "withdrawal",
     amount: -amount,
     balance_after: w.wallet_balance,
-    job_id: "",
     description: `Withdrawal to ${provider} ${to} (${reference}, simulated)`,
     created_at: c.now,
   });
   c.dirty = true;
-  return { ok: true, reference, ...walletSummary(c.db, w) };
+  return { ok: true, reference, ...(await walletSummary(c.db, w)) };
 });
 
 /* profile photo: the picture uploaded at registration is what customers see */
@@ -863,13 +927,9 @@ route("POST", "/api/worker/photo", async (c) => {
   return { ok: true };
 });
 
-route("GET", "/api/worker/history", (c) => {
+route("GET", "/api/worker/history", async (c) => {
   const w = needWorker(c);
-  const jobs = Object.values(c.db.jobs)
-    .filter((j) => j.worker_id === w.user_id && (j.status === "paid" || j.status === "cancelled"))
-    .sort((a, b) => b.created_at - a.created_at)
-    .slice(0, 30)
-    .map((j) => jobView(c.db, j, c.now, "worker"));
+  const jobs = (await finishedJobs(c, w.user_id, "worker")).map((j) => jobView(c.db, j, c.now, "worker"));
   return { jobs };
 });
 
@@ -877,7 +937,7 @@ route("GET", "/api/worker/history", (c) => {
 
 /** What QuickFix itself has earned (its commission), less what admins have already taken out. */
 function platformEarnings(db: DB): PlatformEarnings {
-  const total = round2(Object.values(db.payments).reduce((s, p) => s + p.commission_amount, 0));
+  const total = db.stats.commission;
   return { total_commission: total, withdrawn: db.platform.withdrawn, available: round2(total - db.platform.withdrawn), transactions: db.platform.tx.slice(0, 30) };
 }
 
@@ -908,7 +968,6 @@ route("POST", "/api/admin/withdraw", (c) => {
 route("GET", "/api/admin/overview", (c) => {
   needUser(c, "admin");
   if (advanceAll(c.db, c.now)) c.dirty = true;
-  const pays = Object.values(c.db.payments);
   const realWorkers = Object.values(c.db.workers);
   const applications = realWorkers
     .filter((w) => w.verification_status !== "none")
@@ -932,30 +991,23 @@ route("GET", "/api/admin/overview", (c) => {
     commission_rate: c.db.settings.commission_rate,
     earnings: platformEarnings(c.db),
     stats: {
-      gmv: round2(pays.reduce((s, p) => s + p.total_amount, 0)),
-      commission_earned: round2(pays.reduce((s, p) => s + p.commission_amount, 0)),
+      gmv: c.db.stats.gmv,
+      commission_earned: c.db.stats.commission,
       commission_available: platformEarnings(c.db).available,
-      worker_payouts: round2(pays.reduce((s, p) => s + p.worker_payout_amount, 0)),
+      worker_payouts: c.db.stats.payouts,
       customer_balances: round2(Object.values(c.db.users).reduce((s, u) => s + (u.role === "customer" ? u.wallet_balance ?? 0 : 0), 0)),
       wallet_liability: round2(Object.values(c.db.workers).reduce((s, w) => s + Math.max(0, w.wallet_balance), 0)),
-      withdrawn: round2(-c.db.walletTx.filter((t) => t.type === "withdrawal").reduce((s, t) => s + t.amount, 0)),
-      jobs_paid: pays.length,
+      withdrawn: round2(realWorkers.reduce((s, w) => s + (w.total_withdrawn ?? 0), 0)),
+      jobs_paid: c.db.stats.jobs_paid,
       jobs_active: Object.values(c.db.jobs).filter((j) => isOpen(j.status)).length,
       customers: Object.values(c.db.users).filter((u) => u.role === "customer").length,
       workers_verified: realWorkers.filter((w) => w.verification_status === "verified").length,
       workers_pending: realWorkers.filter((w) => w.verification_status === "pending").length,
       // "online" means reachable right now: switched on AND sending a fresh location
-      workers_online: realWorkers.filter((w) => w.is_available && !!w.location_at && c.now - w.location_at <= cfg().heartbeatMs).length,
+      workers_online: realWorkers.filter((w) => w.is_available && !!c.db.presence[w.user_id] && c.now - c.db.presence[w.user_id].at <= cfg().heartbeatMs).length,
     },
     applications,
-    recent_payments: pays
-      .sort((a, b) => b.paid_at - a.paid_at)
-      .slice(0, 15)
-      .map((p) => ({
-        ...p,
-        worker: c.db.users[p.worker_id]?.full_name,
-        skill: skillById(c.db.jobs[p.job_id]?.skill_id ?? "")?.name,
-      })),
+    recent_payments: c.db.stats.recent.slice(0, 15).map((p) => ({ ...p, worker: p.worker_name, skill: p.skill_name })),
   };
 });
 
@@ -1080,9 +1132,32 @@ route("POST", "/api/admin/settings", (c) => {
 
 /* ------------------------------------------------------------ dispatch */
 
+/**
+ * Heartbeats are the most frequent request on the platform (every technician, every few seconds), so they skip the
+ * database document entirely: the signed token already says who and what they are, and the position goes straight to
+ * the technician's own row. Anything unusual (no role in the token, a bad body) falls through to the normal route.
+ */
+async function fastLocation(req: Req): Promise<Res | undefined> {
+  const auth = req.headers["authorization"] || req.headers["Authorization"];
+  const now = Date.now();
+  const session = readToken(auth?.startsWith("Bearer ") ? auth.slice(7) : undefined, now);
+  if (!session || session.role !== "worker") return undefined;
+  const lat = Number(req.body?.lat);
+  const lng = Number(req.body?.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return { status: 400, body: { error: "Invalid location" } };
+  await putPresence(session.uid, { lat, lng, at: now });
+  const headers: Record<string, string> = {};
+  if (req.headers["x-activity"] === "1" && session.exp - now < IDLE_MS() / 2) headers["x-session-token"] = signToken(session.uid, now, session.role);
+  return { status: 200, body: { ok: true }, headers };
+}
+
 export async function handle(req: Req): Promise<Res> {
   try {
     const path = req.path.replace(/\/+$/, "") || "/";
+    if (req.method === "POST" && path === "/api/worker/location") {
+      const fast = await fastLocation(req);
+      if (fast) return fast;
+    }
     const candidates = routes.filter((r) => r.re.test(path));
     if (!candidates.length) return { status: 404, body: { error: "Not found" } };
     const match = candidates.find((r) => r.method === req.method);
@@ -1120,13 +1195,27 @@ export async function handle(req: Req): Promise<Res> {
         if (e instanceof HttpError && ctx.dirty) failure = e;
         else throw e;
       }
-      if (!ctx.dirty || (await saveDB(db))) {
+      // Housekeeping: archive old finished jobs out of the hot document.
+      if (compactJobs(db, now)) ctx.dirty = true;
+      if (ctx.dirty || queuedOps(db, "before").length) {
+        await flushRows(db, "before");
+        if (!(await saveDB(db))) continue; // someone else saved first: run again on fresh data
+      }
+      {
+        // The save has landed, so the request has succeeded. History rows (chat, ledger, positions) are written now;
+        // if that hiccups, retry once and otherwise log it rather than turning a completed payment into an error.
+        try {
+          await flushRows(db, "after");
+        } catch (e) {
+          console.error("post-save write failed, retrying", e);
+          await flushRows(db, "after").catch((e2) => console.error("post-save write failed", e2));
+        }
         if (failure) throw failure;
         // Keep an active session alive: once half the idle window has passed, hand the app a fresh token. Only when the
         // app says the person is really using it (taps, or a live job), so an abandoned tab still times out.
         const headers: Record<string, string> = {};
         if (session && ctx.user && req.headers["x-activity"] === "1" && session.exp - now < IDLE_MS() / 2) {
-          headers["x-session-token"] = signToken(session.uid, now);
+          headers["x-session-token"] = signToken(session.uid, now, ctx.user.role);
         }
         return { status: 200, body, headers };
       }

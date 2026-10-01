@@ -39,6 +39,9 @@ export interface User {
   added_by?: string;
   /** Customers: money held in their QuickFix account (simulated deposits). */
   wallet_balance?: number;
+  /** Customers: running totals, so the profile never has to scan history. */
+  trips?: number;
+  spent?: number;
 }
 
 export interface ChatMessage {
@@ -77,12 +80,17 @@ export interface Worker {
   applied_at?: number;
   verified_at?: number;
   is_available: boolean;
-  location?: LatLng;
-  location_at?: number;
   wallet_balance: number;
   average_rating: number;
   total_ratings: number;
   total_jobs_completed: number;
+  /** Running totals, kept up to date as jobs are paid and money is withdrawn. */
+  total_earned: number;
+  total_commission: number;
+  jobs_paid: number;
+  total_withdrawn: number;
+  /** Today's earnings (UTC day); resets itself when the day changes. */
+  today?: { day: string; earnings: number; commission: number; jobs: number };
   docs: WorkerDoc[];
   next_of_kin?: NextOfKin;
   details?: ApplicationDetails;
@@ -139,7 +147,10 @@ export interface Job {
   worker_start?: LatLng;
   rating?: number;
   review?: string;
-  payment_id?: string;
+  /** The payment, kept on the job itself once it is paid. */
+  payment?: Payment;
+  /** Chat message counts per side, so job views never need to read the messages themselves. */
+  msgs?: { customer: number; worker: number; last_at: number };
 }
 
 export interface Payment {
