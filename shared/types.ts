@@ -215,6 +215,26 @@ export interface OfferView {
   customer_first_name: string;
 }
 
+/** An admin withdrawing QuickFix's own earnings (its commission). Simulated payout. */
+export interface PlatformTx {
+  id: string;
+  admin_id: string;
+  admin_name: string;
+  amount: number;
+  provider: string;
+  phone: string;
+  reference: string;
+  balance_after: number;
+  created_at: number;
+}
+
+export interface PlatformEarnings {
+  total_commission: number;
+  withdrawn: number;
+  available: number;
+  transactions: PlatformTx[];
+}
+
 export interface CustomerTx {
   id: string;
   user_id: string;

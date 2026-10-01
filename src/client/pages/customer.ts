@@ -39,6 +39,8 @@ let skill: Skill | null = null;
 let job: JobView | null = null;
 let renderKey = "";
 let lastNego = "";
+/** Balance available to agree a price with (balance less money set aside for jobs). */
+let avail = 0;
 let lastStatus = "";
 let stopPoll: (() => void) | null = null;
 let stopNearby: (() => void) | null = null;
@@ -197,7 +199,7 @@ async function showHome() {
     <div class="where">${icon("pin")}<div class="grow" style="min-width:0"><div class="small">Your location</div><div class="strong" id="addr">${esc(address)}</div></div></div>
     <div class="svc-strip" role="list">
       ${config.skills
-        .map((s) => `<button class="svc" role="listitem" data-id="${s.id}" aria-label="${esc(s.name)}"><span class="ic">${icon(s.icon)}</span><span class="nm">${esc(s.name)}</span></button>`)
+        .map((s) => `<button class="svc" role="listitem" data-id="${s.id}" aria-label="${esc(s.name)}"><span class="ic sk-${s.id}">${icon(s.icon)}</span><span class="nm">${esc(s.name)}</span></button>`)
         .join("")}
     </div>
     <div class="online-now" id="onlineNow"></div>`);
@@ -273,6 +275,15 @@ async function showProfile() {
     });
   });
   $("#out").addEventListener("click", () => confirmSignOut(user.full_name));
+}
+
+async function refreshAvail() {
+  try {
+    const p = await api<CustomerProfile>("GET", "/customer/profile");
+    avail = Math.max(0, Math.round((p.balance - p.held) * 100) / 100);
+  } catch {
+    /* keep the last known value; the server still enforces it */
+  }
 }
 
 function deposit(onDone: () => void, amount?: number) {
@@ -412,7 +423,7 @@ function renderJobSheet(j: JobView) {
   switch (j.status) {
     case "searching":
       render(`<div class="center">
-        <div class="radar"><i></i><i></i><i></i><b>${icon(j.skill.icon)}</b></div>
+        <div class="radar sk-${j.skill.id}"><i></i><i></i><i></i><b>${icon(j.skill.icon)}</b></div>
         <h2>Finding your ${esc(j.skill.name.toLowerCase())}</h2>
         <p class="sub">${esc(j.description)}</p>
         <p class="small muted" id="notified" style="margin:-8px 0 8px"></p>
@@ -435,6 +446,10 @@ function renderJobSheet(j: JobView) {
       });
       break;
     case "negotiating":
+      void refreshAvail().then(() => {
+        lastNego = "";
+        if (job?.status === "negotiating") updateLive(job);
+      });
       render(`<div class="stagger">${techCard(j)}
         <div class="eta-line"><div class="small muted" id="dist"></div></div>
         <button class="btn btn-secondary" data-chat type="button">${icon("message")} Chat with ${esc(j.worker!.name.split(" ")[0])} about the job</button>
@@ -488,11 +503,25 @@ function updateLive(j: JobView) {
     const k = negoKey(j);
     if (k !== lastNego) {
       lastNego = k;
-      nego.innerHTML = negoHtml(j, "customer", w.name.split(" ")[0]);
-      bindNego(nego, j, (nj) => {
-        job = nj;
-        renderJob();
-      });
+      const opts = {
+        available: avail,
+        topUp: (needed: number) =>
+          deposit(async () => {
+            await refreshAvail();
+            lastNego = "";
+            if (job) updateLive(job);
+          }, Math.ceil(needed)),
+      };
+      nego.innerHTML = negoHtml(j, "customer", w.name.split(" ")[0], opts);
+      bindNego(
+        nego,
+        j,
+        (nj) => {
+          job = nj;
+          renderJob();
+        },
+        opts,
+      );
     }
   }
 

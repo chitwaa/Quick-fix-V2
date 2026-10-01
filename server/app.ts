@@ -2,6 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import type {
   ChatMessage,
   CustomerProfile,
+  PlatformEarnings,
   Job,
   LatLng,
   Role,
@@ -684,6 +685,21 @@ function partyOf(c: Ctx, job: Job): "customer" | "worker" {
   return chatSide(c, job);
 }
 
+/**
+ * A price can only be agreed if the customer's available balance covers it. Agreeing then sets that amount aside for
+ * the job (see heldFor), so the technician knows the money is there before they travel.
+ */
+function assertCovers(c: Ctx, job: Job, price: number, asking: "customer" | "worker") {
+  const available = round2((c.db.users[job.customer_id]?.wallet_balance ?? 0) - heldFor(c.db, job.customer_id));
+  if (available >= price) return;
+  const short = round2(price - available).toFixed(2);
+  throw bad(
+    asking === "customer"
+      ? `Top up K${short} to agree on K${price}. Your available balance is K${Math.max(0, available).toFixed(2)}.`
+      : `The customer's balance doesn't cover K${price} right now. Ask them to top up K${short} first.`,
+  );
+}
+
 function agree(job: Job, price: number, now: number) {
   job.agreed_price = price;
   job.final_price = price;
@@ -701,9 +717,13 @@ route("POST", "/api/jobs/:id/price/propose", (c) => {
   const max = round2(job.quoted_price * 3);
   if (!Number.isFinite(price) || price < job.quoted_price) throw bad(`The price can't be lower than the starting price of K${job.quoted_price}`);
   if (price > max) throw bad(`The price can be at most K${max} (3 times the starting price)`);
+  // A customer only puts forward a price they can pay, so every proposal on the table is one that could be agreed.
+  if (me === "customer") assertCovers(c, job, price, "customer");
   // Proposing exactly what the other person already proposed is the same as accepting it.
-  if (job.proposal && job.proposal.by !== me && job.proposal.price === price) agree(job, price, c.now);
-  else job.proposal = { price, by: me, at: c.now };
+  if (job.proposal && job.proposal.by !== me && job.proposal.price === price) {
+    assertCovers(c, job, price, me);
+    agree(job, price, c.now);
+  } else job.proposal = { price, by: me, at: c.now };
   c.dirty = true;
   return { job: jobView(c.db, job, c.now, me) };
 });
@@ -716,6 +736,7 @@ route("POST", "/api/jobs/:id/price/accept", (c) => {
   if (job.agreed_price !== undefined) throw bad("The price is already agreed");
   if (!job.proposal) throw bad("There is no price proposal to accept");
   if (job.proposal.by === me) throw bad("The other person has to accept your proposal");
+  assertCovers(c, job, job.proposal.price, me);
   agree(job, job.proposal.price, c.now);
   c.dirty = true;
   return { job: jobView(c.db, job, c.now, me) };
@@ -854,6 +875,36 @@ route("GET", "/api/worker/history", (c) => {
 
 /* admin */
 
+/** What QuickFix itself has earned (its commission), less what admins have already taken out. */
+function platformEarnings(db: DB): PlatformEarnings {
+  const total = round2(Object.values(db.payments).reduce((s, p) => s + p.commission_amount, 0));
+  return { total_commission: total, withdrawn: db.platform.withdrawn, available: round2(total - db.platform.withdrawn), transactions: db.platform.tx.slice(0, 30) };
+}
+
+/** Simulated payout of QuickFix's commission to an admin's mobile money. Nothing real moves. */
+route("POST", "/api/admin/withdraw", (c) => {
+  const me = needUser(c, "admin");
+  const { amount, provider, to } = moneyArgs(c, "withdrawal");
+  const e = platformEarnings(c.db);
+  if (amount > e.available) throw bad(`Only K${e.available.toFixed(2)} of commission is available to withdraw`);
+  c.db.platform.withdrawn = round2(c.db.platform.withdrawn + amount);
+  const reference = `PW-${Math.floor(Math.random() * 9e8 + 1e8)}`;
+  c.db.platform.tx.unshift({
+    id: uid("ptx"),
+    admin_id: me.id,
+    admin_name: me.full_name,
+    amount,
+    provider,
+    phone: to,
+    reference,
+    balance_after: round2(e.available - amount),
+    created_at: c.now,
+  });
+  c.db.platform.tx.length = Math.min(c.db.platform.tx.length, 200);
+  c.dirty = true;
+  return { ok: true, reference, earnings: platformEarnings(c.db) };
+});
+
 route("GET", "/api/admin/overview", (c) => {
   needUser(c, "admin");
   if (advanceAll(c.db, c.now)) c.dirty = true;
@@ -879,9 +930,11 @@ route("GET", "/api/admin/overview", (c) => {
     }));
   return {
     commission_rate: c.db.settings.commission_rate,
+    earnings: platformEarnings(c.db),
     stats: {
       gmv: round2(pays.reduce((s, p) => s + p.total_amount, 0)),
       commission_earned: round2(pays.reduce((s, p) => s + p.commission_amount, 0)),
+      commission_available: platformEarnings(c.db).available,
       worker_payouts: round2(pays.reduce((s, p) => s + p.worker_payout_amount, 0)),
       customer_balances: round2(Object.values(c.db.users).reduce((s, u) => s + (u.role === "customer" ? u.wallet_balance ?? 0 : 0), 0)),
       wallet_liability: round2(Object.values(c.db.workers).reduce((s, w) => s + Math.max(0, w.wallet_balance), 0)),

@@ -109,6 +109,14 @@ export const done = (async () => {
   const masked = await call("POST", `/api/jobs/${job.id}/messages`, { text: "call me on 0977 123 456 or mail me a@b.com or whatsapp me, it is K250" }, welder.token);
   assert.equal(masked.message.text, "call me on [number hidden] or mail me [email hidden] or [app hidden] me, it is K250", "prices stay, contact details go");
 
+  // ---- deposits: how a customer puts money into QuickFix
+  const topUp = (amount: number, extra: any = {}) => call("POST", "/api/customer/deposit", { amount, provider: "MTN MoMo", phone: "0966555444", ...extra }, custTok);
+  assert.equal((await topUp(5)).http, 400, "below the K10 minimum");
+  assert.equal((await topUp(20000)).http, 400, "above the single-deposit limit");
+  assert.equal((await topUp(100, { provider: "Cash" })).http, 400, "unknown provider");
+  assert.equal((await topUp(100, { phone: "12" })).http, 400, "bad number");
+  assert.equal((await call("POST", "/api/customer/deposit", { amount: 100, provider: "MTN MoMo", phone: "0966555444" }, welder.token)).http, 403, "technicians have no customer wallet");
+
   // ---- price negotiation: the starting price is the minimum, both sides must agree, then it is locked
   const propose = (tok: string, price: number, id = job.id) => call("POST", `/api/jobs/${id}/price/propose`, { price }, tok);
   const acceptPrice = (tok: string, id = job.id) => call("POST", `/api/jobs/${id}/price/accept`, {}, tok);
@@ -123,10 +131,25 @@ export const done = (async () => {
   const seenProposal = (await call("GET", `/api/jobs/${job.id}`, undefined, custTok)).job;
   assert.deepEqual(seenProposal.proposal, { price: 300, by: "worker" });
   assert.equal(seenProposal.agreed_price, undefined);
+
+  // ---- agreement needs the money: a customer can only agree a price their available balance covers
+  const broke = await propose(custTok, 220);
+  assert.equal(broke.http, 400, "K0 balance can't agree K220");
+  assert.match(broke.error, /Top up K220.00 to agree on K220/);
+  const brokeAccept = await acceptPrice(custTok);
+  assert.equal(brokeAccept.http, 400, "nor accept the technician's K300");
+  assert.match(brokeAccept.error, /Top up K300.00/);
+  const dep = await topUp(100);
+  assert.equal(dep.http, 200, JSON.stringify(dep));
+  assert.equal(dep.balance, 100);
+  assert.match(dep.reference, /^DP-/);
+  assert.match((await propose(custTok, 220)).error, /Top up K120.00/, "K100 still falls short of K220");
+  assert.equal((await topUp(900)).balance, 1000, "K1000 now covers it");
   assert.equal((await propose(custTok, 220)).job.proposal.by, "customer", "the customer counters back down to the minimum");
   const agreed = await acceptPrice(welder.token);
   assert.equal(agreed.job.agreed_price, 220);
   assert.equal(agreed.job.proposal, undefined);
+  assert.equal((await call("GET", "/api/customer/profile", undefined, custTok)).held, 220, "agreeing sets the K220 aside straight away");
   assert.equal((await propose(custTok, 300)).http, 400, "locked: the customer can't change it");
   assert.equal((await propose(welder.token, 300)).http, 400, "locked: the technician can't change it");
   assert.equal((await acceptPrice(custTok)).http, 400);
@@ -143,23 +166,6 @@ export const done = (async () => {
   const finished = await call("POST", `/api/worker/jobs/${job.id}/complete`, { final_price: 999 }, welder.token);
   assert.equal(finished.job.status, "completed");
   assert.equal(finished.job.final_price, 220, "completion can't override the agreed price either");
-
-  // ---- customer pays from their QuickFix balance: nothing to pay with yet, so top up first
-  const topUp = (amount: number, extra: any = {}) => call("POST", "/api/customer/deposit", { amount, provider: "MTN MoMo", phone: "0966555444", ...extra }, custTok);
-  const broke = await call("POST", `/api/jobs/${job.id}/pay`, {}, custTok);
-  assert.equal(broke.http, 400);
-  assert.match(broke.error, /Top up K220/);
-  assert.equal((await topUp(5)).http, 400, "below the K10 minimum");
-  assert.equal((await topUp(20000)).http, 400, "above the single-deposit limit");
-  assert.equal((await topUp(100, { provider: "Cash" })).http, 400, "unknown provider");
-  assert.equal((await topUp(100, { phone: "12" })).http, 400, "bad number");
-  assert.equal((await call("POST", "/api/customer/deposit", { amount: 100, provider: "MTN MoMo", phone: "0966555444" }, welder.token)).http, 403, "technicians have no customer wallet");
-  const dep = await topUp(100);
-  assert.equal(dep.http, 200, JSON.stringify(dep));
-  assert.equal(dep.balance, 100);
-  assert.match(dep.reference, /^DP-/);
-  assert.match((await call("POST", `/api/jobs/${job.id}/pay`, {}, custTok)).error, /Top up K120/, "K100 is not enough for K220");
-  assert.equal((await topUp(900)).balance, 1000);
 
   // ---- pay: 15% commission, the rest sits in the welder's wallet
   const paid = (await call("POST", `/api/jobs/${job.id}/pay`, {}, custTok)).job;
@@ -347,8 +353,15 @@ export const done = (async () => {
   // ---- letting a job go clears everything agreed with that technician, so the next one starts fresh
   const r6 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Shower drain", location: LUSAKA }, custTok)).job;
   await call("POST", `/api/worker/jobs/${r6.id}/accept`, { location: NEAR }, p2.token);
-  await propose(p2.token, 200, r6.id);
-  assert.equal((await acceptPrice(custTok, r6.id)).job.agreed_price, 200);
+  // the customer offers K200, then pulls their money out before the technician says yes: the technician is told, not left to travel
+  assert.equal((await propose(custTok, 200, r6.id)).job.proposal.by, "customer");
+  const balNow = (await call("GET", "/api/customer/profile", undefined, custTok)).balance;
+  assert.equal((await call("POST", "/api/customer/withdraw", { amount: balNow - 50, provider: "MTN MoMo", phone: "0966555444" }, custTok)).http, 200);
+  const cantCover = await acceptPrice(p2.token, r6.id);
+  assert.equal(cantCover.http, 400);
+  assert.match(cantCover.error, /customer's balance doesn't cover K200/);
+  assert.equal((await topUp(balNow - 50)).http, 200, "the customer puts the money back");
+  assert.equal((await acceptPrice(p2.token, r6.id)).job.agreed_price, 200, "now the technician's yes goes through");
   await call("POST", `/api/worker/jobs/${r6.id}/release`, {}, p2.token);
   const fresh = (await call("GET", `/api/jobs/${r6.id}`, undefined, custTok)).job;
   assert.equal(fresh.status, "searching");
@@ -408,6 +421,28 @@ export const done = (async () => {
   assert.equal((await call("POST", `/api/admin/admins/${added.id}/remove`, {}, admin.token)).http, 200);
   assert.equal((await call("GET", "/api/admin/overview", undefined, a2.token)).http, 401, "a removed admin loses access immediately");
   assert.equal((await call("POST", "/api/auth/admin-login", { email: "second@example.com", password: "another long password" })).http, 400);
+
+  // ---- an admin withdraws QuickFix's own earnings (the commission), simulated
+  const adminWd = (tok: string, body: any) => call("POST", "/api/admin/withdraw", { provider: "MTN MoMo", phone: "0971111111", ...body }, tok);
+  assert.equal((await call("GET", "/api/admin/overview", undefined, admin.token)).earnings.available, 72, "all K72 of commission is available");
+  assert.equal((await adminWd(custTok, { amount: 30 })).http, 403, "only admins");
+  assert.equal((await adminWd(admin.token, { amount: 5 })).http, 400, "below the K10 minimum");
+  assert.match((await adminWd(admin.token, { amount: 100 })).error, /Only K72.00/, "more than the commission earned is refused");
+  assert.equal((await adminWd(admin.token, { amount: 30, provider: "Cash" })).http, 400, "unknown provider");
+  assert.equal((await adminWd(admin.token, { amount: 30, phone: "12" })).http, 400, "bad number");
+  const wd1 = await adminWd(admin.token, { amount: 30 });
+  assert.equal(wd1.http, 200, JSON.stringify(wd1));
+  assert.match(wd1.reference, /^PW-/);
+  assert.equal(wd1.earnings.available, 42);
+  assert.equal(wd1.earnings.withdrawn, 30);
+  assert.equal(wd1.earnings.total_commission, 72, "the commission earned doesn't change when it is withdrawn");
+  assert.equal(wd1.earnings.transactions[0].admin_name, "QuickFix Admin");
+  assert.equal((await adminWd(admin.token, { amount: 42 })).earnings.available, 0, "can take the rest");
+  assert.equal((await adminWd(admin.token, { amount: 10 })).http, 400, "nothing left");
+  const afterWd = await call("GET", "/api/admin/overview", undefined, admin.token);
+  assert.equal(afterWd.earnings.transactions.length, 2);
+  assert.equal(afterWd.stats.commission_earned, 72);
+  assert.equal(afterWd.stats.commission_available, 0);
 
   // ---- sessions expire after inactivity, and stay alive while the app is really being used
   const me = (tok: string, headers: Record<string, string> = {}) => handle({ method: "GET", path: "/api/me", query: {}, body: undefined, headers: { authorization: `Bearer ${tok}`, ...headers } });

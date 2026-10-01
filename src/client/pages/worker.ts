@@ -439,7 +439,7 @@ function viewJob(job: JobView) {
   const earn = cur * (1 - job.commission_rate);
   const cust = job.customer;
   const first = cust?.name.split(" ")[0] || "the customer";
-  const head = `<div class="tech"><span class="tile-ic">${icon(job.skill.icon)}</span>
+  const head = `<div class="tech"><span class="tile-ic sk-${job.skill.id}">${icon(job.skill.icon)}</span>
     <div class="grow"><div class="strong">${esc(cust?.name || "Customer")}</div>
     <div class="small muted">${esc(job.skill.name)} · ${esc(job.address)}</div></div>
     <div class="tech-actions">${chatButton()}</div></div>
@@ -619,7 +619,7 @@ function showOffer(o: OfferView) {
   ov.id = "offerOverlay";
   const CIRC = 2 * Math.PI * 24;
   ov.innerHTML = `<div class="offer">
-    <div class="row between"><div class="row"><span class="tile-ic">${icon(o.skill.icon)}</span>
+    <div class="row between"><div class="row"><span class="tile-ic sk-${o.skill.id}">${icon(o.skill.icon)}</span>
       <div><div class="strong" style="font-size:1.08rem">New ${esc(o.skill.name.toLowerCase())} job</div><div class="small muted">from ${esc(o.customer_first_name)}</div></div></div>
       <div class="ring"><svg width="56" height="56"><circle class="bg" cx="28" cy="28" r="24"/><circle class="fg" id="ringFg" cx="28" cy="28" r="24" stroke-dasharray="${CIRC}" stroke-dashoffset="0"/></svg><b id="ringNum">20</b></div></div>
     <div class="box mt small"><span class="muted">Problem:</span> ${esc(o.description)}</div>

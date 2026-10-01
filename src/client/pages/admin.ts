@@ -1,4 +1,5 @@
-import { $, api, esc, logout, money, poll, requireRole, toast, watchIdle } from "../lib";
+import { $, api, countUp, esc, logout, money, moneySheet, poll, requireRole, toast, watchIdle } from "../lib";
+import type { PlatformEarnings } from "../../../shared/types";
 import { initReview, paintApplicants, type AppSummary } from "../review";
 
 const admin = requireRole("admin");
@@ -6,6 +7,7 @@ watchIdle(() => false, () => admin.full_name);
 
 interface Overview {
   commission_rate: number;
+  earnings: PlatformEarnings;
   stats: Record<string, number>;
   applications: AppSummary[];
   recent_payments: {
@@ -88,8 +90,51 @@ $<HTMLFormElement>("#adminAdd").addEventListener("submit", async (e) => {
 });
 void loadAdmins();
 
+let lastAvail = -1;
+let currentEarnings: PlatformEarnings | null = null;
+
+function paintEarnings(e: PlatformEarnings) {
+  currentEarnings = e;
+  if (e.available !== lastAvail) {
+    lastAvail = e.available;
+    countUp($("#earnAvail"), e.available, 600);
+  }
+  $("#earnStats").innerHTML = `<div><span>Total commission earned</span><b>${money(e.total_commission)}</b></div><div><span>Withdrawn so far</span><b>${money(e.withdrawn)}</b></div>`;
+  $<HTMLButtonElement>("#adminWithdraw").disabled = e.available < 10;
+  $("#earnTx").innerHTML = e.transactions.length
+    ? `<div class="label" style="margin:16px 0 2px">Withdrawals</div>` +
+      e.transactions
+        .slice(0, 8)
+        .map(
+          (t) => `<div class="tx"><div class="grow"><div class="strong">Withdrawal by ${esc(t.admin_name)}</div>
+          <div class="small faint">${esc(t.provider)} ${esc(t.phone)} · ${esc(t.reference)} (simulated)<br>${new Date(t.created_at).toLocaleString()}</div></div>
+          <div style="text-align:right"><div class="amt neg">-${money(t.amount)}</div><div class="small faint num">Left ${money(t.balance_after)}</div></div></div>`,
+        )
+        .join("")
+    : "";
+}
+
+$("#adminWithdraw").addEventListener("click", () => {
+  const e = currentEarnings;
+  if (!e || e.available < 10) return toast("There's less than K10 of commission to withdraw", "error");
+  moneySheet({
+    title: "Withdraw earnings",
+    sub: `Available <b class="num">${money(e.available)}</b> of QuickFix commission. Minimum K10.`,
+    cta: "Withdraw",
+    phone: "",
+    amount: e.available,
+    max: e.available,
+    onSubmit: async (amount, provider, phone) => {
+      const r = await api<{ reference: string }>("POST", "/admin/withdraw", { amount, provider, phone });
+      return `${money(amount)} sent to ${provider} (${r.reference}, simulated)`;
+    },
+    onDone: () => void load(),
+  });
+});
+
 function paint(o: Overview) {
   const s = o.stats;
+  paintEarnings(o.earnings);
   const kpi = (label: string, v: string, cls = "") => `<div class="kpi ${cls}"><span>${label}</span><b>${v}</b></div>`;
   $("#kpis").innerHTML = [
     kpi("Commission earned", money(s.commission_earned), "hero"),

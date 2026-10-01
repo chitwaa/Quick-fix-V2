@@ -84,6 +84,8 @@ body.doc-body { display: block; }
 
 .tile-ic { width: 44px; height: 44px; border-radius: 12px; background: var(--blue-50); color: var(--blue); display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .tile-ic .i { width: 22px; height: 22px; }
+.tile-ic[class*="sk-"] { width: 48px; height: 48px; border-radius: 15px; background: linear-gradient(155deg, var(--t1), var(--t2)); }
+.tile-ic[class*="sk-"] .i { width: 30px; height: 30px; }
 
 /* Fields */
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
@@ -135,8 +137,8 @@ body.doc-body { display: block; }
 .radar i { position: absolute; inset: 0; border-radius: 50%; border: 1.5px solid var(--blue); opacity: 0; animation: ping 2.6s var(--ease) infinite; }
 .radar i:nth-child(2) { animation-delay: 0.87s; }
 .radar i:nth-child(3) { animation-delay: 1.74s; }
-.radar b { position: absolute; inset: 34px; border-radius: 50%; background: var(--blue); color: #fff; display: flex; align-items: center; justify-content: center; }
-.radar b .i { width: 22px; height: 22px; }
+.radar b { position: absolute; inset: 30px; border-radius: 50%; background: linear-gradient(155deg, var(--t1, #eaf4ff), var(--t2, #cfe4ff)); box-shadow: 0 6px 16px rgba(var(--glow, 43, 140, 245), 0.4); display: flex; align-items: center; justify-content: center; }
+.radar b .i { width: 34px; height: 34px; }
 @keyframes ping { from { transform: scale(0.35); opacity: 0.8; } to { transform: scale(1); opacity: 0; } }
 
 /* Payment */
@@ -320,13 +322,22 @@ button, a, label, .skill, .pill { touch-action: manipulation; }
 .where .i { color: var(--ink); width: 20px; height: 20px; flex: none; }
 .where .small { color: var(--ink-3); }
 .where .strong { font-size: 1.02rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.svc-strip { display: flex; gap: 10px; overflow-x: auto; margin: 0 -20px; padding: 2px 14px 6px; scrollbar-width: none; scroll-snap-type: x proximity; }
+/* Service tiles: one soft gradient tile per trade (Uber / Bolt / Urban Company style), all five visible at once. */
+.sk-plumber { --t1: #eef6ff; --t2: #cfe4ff; --glow: 29, 127, 240; }
+.sk-electrician { --t1: #fff9e6; --t2: #ffe9b0; --glow: 245, 158, 11; }
+.sk-carpenter { --t1: #fff3e8; --t2: #ffdcc0; --glow: 226, 118, 45; }
+.sk-painter { --t1: #f5f0ff; --t2: #e0d3ff; --glow: 139, 92, 246; }
+.sk-welder { --t1: #fff0ee; --t2: #ffd0ca; --glow: 239, 68, 68; }
+.svc-strip { display: flex; gap: 8px; overflow-x: auto; margin: 0 -20px; padding: 6px 20px 10px; scrollbar-width: none; scroll-snap-type: x proximity; }
 .svc-strip::-webkit-scrollbar { display: none; }
-.svc { flex: none; width: 76px; display: flex; flex-direction: column; align-items: center; gap: 8px; font: inherit; background: none; border: 0; color: var(--ink); cursor: pointer; scroll-snap-align: start; }
-.svc .ic { width: 64px; height: 64px; border-radius: 20px; background: var(--surface-2); display: flex; align-items: center; justify-content: center; transition: background var(--t), transform 120ms var(--ease); }
-.svc .ic .i { width: 26px; height: 26px; }
-.svc:active .ic { transform: scale(0.94); background: var(--line); }
-.svc .nm { font-size: 0.76rem; font-weight: 600; text-align: center; line-height: 1.2; }
+.svc { flex: 1 0 60px; max-width: 92px; display: flex; flex-direction: column; align-items: center; gap: 9px; font: inherit; background: none; border: 0; color: var(--ink); cursor: pointer; scroll-snap-align: start; padding: 0; -webkit-tap-highlight-color: transparent; }
+.svc .ic { position: relative; width: 100%; aspect-ratio: 1; border-radius: 22px; background: linear-gradient(155deg, var(--t1) 0%, var(--t2) 100%); display: flex; align-items: center; justify-content: center; box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.85), 0 8px 18px -8px rgba(var(--glow), 0.55); transition: transform 180ms var(--ease), box-shadow 180ms var(--ease); }
+.svc .ic::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: radial-gradient(circle at 30% 18%, rgba(255, 255, 255, 0.65), transparent 55%); pointer-events: none; }
+.svc .ic .i { width: 74%; height: auto; aspect-ratio: 1 / 1; position: relative; z-index: 1; filter: drop-shadow(0 3px 3px rgba(var(--glow), 0.28)); transition: transform 220ms var(--ease); }
+.svc:hover .ic { transform: translateY(-2px); box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.85), 0 12px 22px -8px rgba(var(--glow), 0.65); }
+.svc:hover .ic .i { transform: scale(1.06) rotate(-3deg); }
+.svc:active .ic { transform: scale(0.93); }
+.svc .nm { font-size: 0.74rem; font-weight: 650; text-align: center; line-height: 1.15; letter-spacing: -0.01em; }
 .sheet .btn-block { width: 100%; }
 
 /* ---- Driver card ---- */
@@ -555,3 +566,20 @@ html, body { touch-action: manipulation; }
 .chat-note { padding: 8px 14px; font-size: 0.76rem; color: var(--ink-2); background: var(--blue-50); border-bottom: 1px solid var(--line); text-align: center; }
 
 .wallet-card .held { position: relative; z-index: 1; margin: -8px 0 12px; font-size: 0.8rem; opacity: 0.9; }
+
+/* ---- Admin: platform earnings ---- */
+.earn-panel { background: linear-gradient(135deg, #1673e0 0%, #4fa8ff 100%); color: #fff; border: 0; }
+.earn-panel .label, .earn-panel .small { color: rgba(255, 255, 255, 0.82); }
+.earn-big { font-size: 2.6rem; font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; font-variant-numeric: tabular-nums; margin: 2px 0 4px; }
+.earn-panel .btn-primary { background: #fff; color: var(--blue-600); }
+.earn-panel .btn-primary:hover { background: var(--blue-50); color: var(--blue-600); }
+.earn-panel .btn:disabled { opacity: 0.55; }
+.earn-stats { display: flex; gap: 28px; flex-wrap: wrap; margin-top: 16px; }
+.earn-stats span { display: block; font-size: 0.75rem; color: rgba(255, 255, 255, 0.75); }
+.earn-stats b { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.earn-panel .tx { background: rgba(255, 255, 255, 0.12); border-radius: 12px; padding: 10px 12px; margin-top: 8px; border: 0; }
+.earn-panel .tx .faint, .earn-panel .tx .small { color: rgba(255, 255, 255, 0.75); }
+.earn-panel .tx .amt { color: #fff; }
+
+.nego-bal { display: flex; justify-content: space-between; align-items: baseline; font-size: 0.84rem; color: var(--ink-2); padding: 0 2px; }
+.nego-bal b { color: var(--ink); font-variant-numeric: tabular-nums; }

@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import type { ChatMessage, CustomerTx, Job, Payment, User, Worker, WalletTx } from "../shared/types";
+import type { ChatMessage, CustomerTx, Job, Payment, PlatformTx, User, Worker, WalletTx } from "../shared/types";
 
 export interface DB {
   users: Record<string, User>;
@@ -9,6 +9,8 @@ export interface DB {
   payments: Record<string, Payment>;
   walletTx: WalletTx[];
   customerTx: CustomerTx[];
+  /** QuickFix's own money: how much commission admins have withdrawn so far, and the (newest first) withdrawal log. */
+  platform: { withdrawn: number; tx: PlatformTx[] };
   messages: Record<string, ChatMessage[]>;
   settings: { commission_rate: number };
   /** Data-model version, see server/seed.ts. */
@@ -22,6 +24,7 @@ export const emptyDB = (): DB => ({
   payments: {},
   walletTx: [],
   customerTx: [],
+  platform: { withdrawn: 0, tx: [] },
   messages: {},
   settings: { commission_rate: Number(process.env.COMMISSION_RATE ?? 0.15) },
   version: 0,
@@ -139,6 +142,7 @@ export async function loadDB(): Promise<DB> {
   }
   db.messages ??= {};
   db.customerTx ??= [];
+  db.platform ??= { withdrawn: 0, tx: [] };
   versions.set(db, ver);
   return db;
 }
