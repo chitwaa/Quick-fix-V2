@@ -22,6 +22,7 @@ On-demand skilled workers, Yango-style. Customers request a plumber, electrician
 - Admin dashboard shows total commission earned, gross job value, money held for customers and technicians, and money withdrawn.
 
 ### Technician verification
+- **Admin review screen:** applicants are listed with their photo and a filter (Needs review / Verified / Rejected / All). Selecting one shows everything they submitted (personal details, trades, experience, rates, biography, previous work, next of kin) with **every uploaded document displayed inline** (click one to enlarge it, with previous/next), automatic checks (required documents, NRC format, age, next of kin), and Approve / Reject (with quick reasons the technician sees).
 - Registration collects NRC, certificates, proof of address, a **profile photo** and **next of kin** (name, relationship and a phone number different from the technician's). Admins see the next of kin next to each application.
 - The profile photo uploaded at registration is the picture customers see on the technician card when a job is accepted, and the technician's own avatar. Technicians can change it from the Profile tab.
 

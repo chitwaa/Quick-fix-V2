@@ -190,7 +190,11 @@ export const done = (async () => {
   const tech = await register("0966333222", "worker", "New Plumber");
   const img = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
   const docs = { nrcFront: { dataUrl: img }, nrcBack: { dataUrl: img }, certificate: { dataUrl: img }, proofOfAddress: { dataUrl: img }, profilePhoto: { dataUrl: "data:image/jpeg;base64,PROFILEPIC" } };
-  const form = { full_name: "New Plumber", national_id_number: "123456/10/1", skill_ids: ["plumber"], years_experience: 5, docs };
+  const form = {
+    full_name: "New Plumber", national_id_number: "123456/10/1", skill_ids: ["plumber"], years_experience: 5, docs,
+    email: "plumber@example.com", dob: "1990-04-12", address: "Plot 12 Kabulonga", province: "Lusaka", city: "Lusaka",
+    service_areas: "Kabulonga, Roma", skills_text: "Leak detection", rates: "From K150", previous_work: "Fixed 40 houses", bio: "Reliable plumber",
+  };
   assert.equal((await call("POST", "/api/worker/apply", form, tech.token)).http, 400, "next of kin missing");
   const kin = { name: "Mary Banda", relationship: "Sister", phone: "0955 111 222" };
   assert.equal((await call("POST", "/api/worker/apply", { ...form, next_of_kin: { ...kin, phone: "0966333222" } }, tech.token)).http, 400, "kin cannot share the technician's number");
@@ -198,6 +202,20 @@ export const done = (async () => {
   assert.equal((await call("POST", "/api/worker/apply", { ...form, next_of_kin: kin }, tech.token)).http, 200);
   const app = (await call("GET", "/api/admin/overview", undefined, admin.token)).applications.find((a: any) => a.name === "New Plumber");
   assert.deepEqual(app.next_of_kin, { name: "Mary Banda", relationship: "Sister", phone: "+260955111222" }, "admin sees the next of kin");
+  // the review screen gets everything that was submitted, with every document inline
+  const detail = await call("GET", `/api/admin/applications/${tech.user.id}`, undefined, admin.token);
+  assert.equal(detail.http, 200, JSON.stringify(detail).slice(0, 200));
+  assert.equal(detail.name, "New Plumber");
+  assert.match(detail.application_id, /^TECH-\d{4}-[A-Z0-9]{5}$/);
+  assert.deepEqual(detail.details, { email: "plumber@example.com", dob: "1990-04-12", address: "Plot 12 Kabulonga", province: "Lusaka", city: "Lusaka", service_areas: "Kabulonga, Roma", skills_text: "Leak detection", rates: "From K150", previous_work: "Fixed 40 houses" });
+  assert.deepEqual(detail.trades, ["Plumber"]);
+  assert.equal(detail.docs.length, 5, "all five uploaded documents come back");
+  assert.ok(detail.docs.every((d: any) => d.data_url.startsWith("data:image/")), "with their image data inline");
+  assert.equal(detail.docs.find((d: any) => d.type === "profilePhoto").data_url, "data:image/jpeg;base64,PROFILEPIC");
+  assert.equal(detail.next_of_kin.phone, "+260955111222");
+  assert.equal((await call("GET", `/api/admin/applications/${tech.user.id}`, undefined, custTok)).http, 403, "only admins");
+  assert.equal((await call("GET", "/api/admin/applications/nobody", undefined, admin.token)).http, 404);
+  assert.equal(app.has_photo, true);
   await call("POST", `/api/admin/workers/${tech.user.id}/review`, { approve: true }, admin.token);
   await call("POST", "/api/worker/availability", { online: true, location: NEAR }, tech.token);
   const j3 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Leaking tap", location: LUSAKA }, custTok)).job;

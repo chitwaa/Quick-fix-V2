@@ -513,6 +513,17 @@ route("POST", "/api/worker/apply", async (c) => {
     total_jobs_completed: 0,
     docs,
     next_of_kin: { name: kinName, relationship: kinRel, phone: kinPhone },
+    details: {
+      email: str(b.email, 120),
+      dob: str(b.dob, 20),
+      address: str(b.address, 200),
+      province: str(b.province, 40),
+      city: str(b.city, 60),
+      service_areas: str(b.service_areas, 160),
+      skills_text: str(b.skills_text, 200),
+      rates: str(b.rates, 120),
+      previous_work: str(b.previous_work, 600),
+    },
   };
   c.dirty = true;
   return { ok: true, verification_status: "pending" };
@@ -765,6 +776,8 @@ route("GET", "/api/admin/overview", (c) => {
       bio: w.bio,
       years_experience: w.years_experience,
       next_of_kin: w.next_of_kin,
+      city: w.base_district,
+      has_photo: w.docs.some((d) => d.type === "profilePhoto"),
       docs: w.docs.map(({ id, type, label, review_status }) => ({ id, type, label, review_status })),
     }));
   return {
@@ -792,6 +805,43 @@ route("GET", "/api/admin/overview", (c) => {
         worker: c.db.users[p.worker_id]?.full_name,
         skill: skillById(c.db.jobs[p.job_id]?.skill_id ?? "")?.name,
       })),
+  };
+});
+
+/** One applicant with everything they submitted and every document inline, so a reviewer never has to open files one by one. */
+route("GET", "/api/admin/applications/:id", async (c) => {
+  needUser(c, "admin");
+  const w = c.db.workers[c.params.id];
+  const u = c.db.users[c.params.id];
+  if (!w || !u) throw new HttpError(404, "Applicant not found");
+  const docs = await Promise.all(
+    w.docs.map(async (d) => ({
+      id: d.id,
+      type: d.type,
+      label: d.label,
+      review_status: d.review_status,
+      submitted_at: d.submitted_at,
+      data_url: (await getDoc(d.id)) ?? "",
+    })),
+  );
+  return {
+    user_id: u.id,
+    application_id: `TECH-${new Date(w.applied_at ?? u.created_at).getFullYear()}-${u.id.slice(-5).toUpperCase()}`,
+    name: u.full_name,
+    phone: u.phone,
+    status: w.verification_status,
+    rejection_reason: w.rejection_reason,
+    applied_at: w.applied_at,
+    verified_at: w.verified_at,
+    nrc: w.national_id_number,
+    years_experience: w.years_experience,
+    bio: w.bio,
+    trades: w.skill_ids.map((s) => skillById(s)?.name ?? s),
+    base_district: w.base_district,
+    next_of_kin: w.next_of_kin,
+    details: w.details,
+    required_docs: REQUIRED_DOCS.filter((d) => d.required).map((d) => d.type),
+    docs,
   };
 });
 

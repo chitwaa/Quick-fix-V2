@@ -53,7 +53,16 @@
       <p class="small mt-s" style="margin-bottom:0">Share the password with them privately. They sign in at <b>/login.html?role=admin</b> with their email and this password.</p>
     </div>
 
-    <div class="panel"><h2>Technician applications</h2><div style="overflow-x:auto"><table class="t" id="apps"></table></div></div>
+    <div class="panel review-panel">
+      <div class="row between" style="flex-wrap:wrap;gap:10px;margin-bottom:14px">
+        <h2 style="margin:0">Technician applications</h2>
+        <div class="filter-tabs" id="appFilter"></div>
+      </div>
+      <div class="review-layout" id="reviewLayout">
+        <div class="app-list" id="appList"></div>
+        <div class="app-detail" id="appDetail"><p class="muted" style="padding:24px">Select an applicant to review their application and documents.</p></div>
+      </div>
+    </div>
     <div class="panel"><h2>Recent payments</h2><div style="overflow-x:auto"><table class="t" id="pays"></table></div></div>
   </div>
   <script src="js/admin.js"></script>

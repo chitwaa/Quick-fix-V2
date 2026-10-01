@@ -84,6 +84,20 @@ export interface Worker {
   total_jobs_completed: number;
   docs: WorkerDoc[];
   next_of_kin?: NextOfKin;
+  details?: ApplicationDetails;
+}
+
+/** Everything else the technician typed into the application form, kept so admins can review exactly what was submitted. */
+export interface ApplicationDetails {
+  email: string;
+  dob: string;
+  address: string;
+  province: string;
+  city: string;
+  service_areas: string;
+  skills_text: string;
+  rates: string;
+  previous_work: string;
 }
 
 export interface NextOfKin {

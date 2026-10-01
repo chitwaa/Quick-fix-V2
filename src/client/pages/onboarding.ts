@@ -231,6 +231,7 @@ $("#regForm").addEventListener("submit", async (e) => {
       skills_text: val("skills"),
       bio: val("bio"),
       rates: val("rates"),
+      previous_work: val("prevWork"),
       docs,
     });
     $("#wizardContainer")
