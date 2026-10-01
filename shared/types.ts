@@ -230,6 +230,8 @@ export interface CustomerProfile {
   user: { id: string; phone: string; full_name: string };
   joined: number;
   balance: number;
+  /** Part of the balance set aside for a job in progress (agreed price, not yet paid). It cannot be withdrawn. */
+  held: number;
   trips: number;
   spent: number;
   transactions: CustomerTx[];

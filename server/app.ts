@@ -17,6 +17,7 @@ import { haversineKm, round2 } from "./geo";
 import {
   activeJobFor,
   busyWorkerIds,
+  releaseJob,
   advanceAll,
   acceptJob,
   cfg,
@@ -126,6 +127,13 @@ function loc(v: any): LatLng {
   return { lat, lng };
 }
 
+/**
+ * Uploads are only ever real images or PDFs as base64 data URLs. The string is later placed into the admin's pages,
+ * so anything else (quotes, tags, SVG, HTML, javascript:) is refused outright.
+ */
+const DATA_URL = /^data:(image\/(jpeg|jpg|png|webp|gif)|application\/pdf);base64,[A-Za-z0-9+/]+={0,2}$/;
+const isUpload = (v: unknown): v is string => typeof v === "string" && v.length < 950_000 && DATA_URL.test(v);
+
 const str = (v: unknown, max = 200) => String(v ?? "").trim().slice(0, max);
 
 function walletSummary(db: DB, w: Worker): WalletSummary {
@@ -192,7 +200,7 @@ route("POST", "/api/auth/lookup", (c) => {
   const phone = normalizePhone(c.body?.phone);
   if (!phone) throw bad("Enter a valid Zambian mobile number, e.g. 097 123 4567");
   const user = findByPhone(c.db, phone);
-  return { phone, exists: !!user, name: user?.full_name.split(" ")[0] };
+  return { phone, exists: !!user };
 });
 
 /** New account, tied to the phone number. The number is "verified" with the demo code (no SMS gateway yet). */
@@ -459,12 +467,23 @@ route("POST", "/api/jobs/:id/messages", (c) => {
 
 /* customer wallet: simulated deposits and withdrawals, payments come out of this balance */
 
+/** Money the customer has agreed to pay for jobs that are under way or finished but not yet paid. */
+function heldFor(db: DB, userId: string): number {
+  const live: Job["status"][] = ["negotiating", "accepted", "arrived", "in_progress", "completed"];
+  return round2(
+    Object.values(db.jobs)
+      .filter((j) => j.customer_id === userId && live.includes(j.status))
+      .reduce((s, j) => s + (j.agreed_price ?? (j.status === "completed" ? j.quoted_price : 0)), 0),
+  );
+}
+
 function customerProfile(db: DB, u: User): CustomerProfile {
   const jobs = Object.values(db.jobs).filter((j) => j.customer_id === u.id && j.status === "paid");
   return {
     user: { id: u.id, phone: u.phone, full_name: u.full_name },
     joined: u.created_at,
     balance: u.wallet_balance ?? 0,
+    held: heldFor(db, u.id),
     trips: jobs.length,
     spent: round2(jobs.reduce((s, j) => s + (db.payments[j.payment_id ?? ""]?.total_amount ?? 0), 0)),
     transactions: db.customerTx.filter((t) => t.user_id === u.id).reverse().slice(0, 40), // newest first (the log is append-only)
@@ -488,7 +507,9 @@ route("POST", "/api/customer/deposit", (c) => {
 route("POST", "/api/customer/withdraw", (c) => {
   const u = needUser(c, "customer");
   const { amount, provider, to } = moneyArgs(c, "withdrawal");
-  if (amount > (u.wallet_balance ?? 0)) throw bad("That is more than your QuickFix balance");
+  const held = heldFor(c.db, u.id);
+  const available = round2((u.wallet_balance ?? 0) - held);
+  if (amount > available) throw bad(held > 0 ? `K${held} is set aside for your current job. You can withdraw up to K${Math.max(0, available)}.` : "That is more than your QuickFix balance");
   u.wallet_balance = round2((u.wallet_balance ?? 0) - amount);
   const reference = `WD-${Math.floor(Math.random() * 9e8 + 1e8)}`;
   c.db.customerTx.push({ id: uid("ctx"), user_id: u.id, type: "withdrawal", amount: -amount, balance_after: u.wallet_balance, description: `Withdrawal to ${provider} ${to} (${reference}, simulated)`, created_at: c.now });
@@ -520,9 +541,9 @@ route("POST", "/api/worker/apply", async (c) => {
   const docs: WorkerDoc[] = [];
   for (const def of REQUIRED_DOCS) {
     const raw = docsIn[def.type];
-    const items = (Array.isArray(raw) ? raw : raw ? [raw] : []).filter(
-      (d) => typeof d?.dataUrl === "string" && d.dataUrl.startsWith("data:") && d.dataUrl.length < 950_000,
-    );
+    const given = (Array.isArray(raw) ? raw : raw ? [raw] : []).filter((d) => d?.dataUrl !== undefined && d?.dataUrl !== null && d?.dataUrl !== "");
+    if (given.some((d) => !isUpload(d.dataUrl))) throw bad(`${def.label}: please upload a JPG, PNG or PDF`);
+    const items = given;
     if (!items.length) {
       if (def.required) throw bad(`Missing document: ${def.label}`);
       continue;
@@ -718,13 +739,8 @@ route("POST", "/api/worker/jobs/:id/depart", (c) => {
 /** The technician can't agree with the customer: the request goes back out to the other technicians. */
 route("POST", "/api/worker/jobs/:id/release", (c) => {
   const { w, job } = workerJob(c, ["negotiating"]);
-  if (!job.tried.includes(w.user_id)) job.tried.push(w.user_id);
-  job.status = "searching";
-  job.worker_id = undefined;
-  job.accepted_at = undefined;
-  job.proposal = undefined;
-  job.search_started_at = c.now;
-  delete c.db.messages[job.id];
+  void w;
+  releaseJob(c.db, job, c.now);
   advanceAll(c.db, c.now);
   return { ok: true };
 });
@@ -817,7 +833,7 @@ route("GET", "/api/workers/:id/photo", async (c) => {
 route("POST", "/api/worker/photo", async (c) => {
   const w = needWorker(c);
   const dataUrl = c.body?.dataUrl;
-  if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/") || dataUrl.length > 950_000) throw bad("Choose a photo under 700 KB");
+  if (!isUpload(dataUrl) || dataUrl.startsWith("data:application/")) throw bad("Choose a JPG or PNG photo under 700 KB");
   const id = uid("doc");
   await putDoc(id, dataUrl);
   w.docs = w.docs.filter((d) => d.type !== "profilePhoto");
@@ -875,7 +891,8 @@ route("GET", "/api/admin/overview", (c) => {
       customers: Object.values(c.db.users).filter((u) => u.role === "customer").length,
       workers_verified: realWorkers.filter((w) => w.verification_status === "verified").length,
       workers_pending: realWorkers.filter((w) => w.verification_status === "pending").length,
-      workers_online: realWorkers.filter((w) => w.is_available).length,
+      // "online" means reachable right now: switched on AND sending a fresh location
+      workers_online: realWorkers.filter((w) => w.is_available && !!w.location_at && c.now - w.location_at <= cfg().heartbeatMs).length,
     },
     applications,
     recent_payments: pays

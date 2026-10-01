@@ -66,6 +66,9 @@ let listKey = "";
 const cache = new Map<string, Detail>();
 
 const layout = () => $("#reviewLayout");
+/** Belt and braces: the server only stores real base64 images/PDFs, and anything else is dropped here before it can reach the page. */
+const SAFE = /^data:(image\/(jpeg|jpg|png|webp|gif)|application\/pdf);base64,[A-Za-z0-9+/]+={0,2}$/;
+const safe = (u: string) => (SAFE.test(u) ? u : "");
 const isPdf = (d: Doc) => d.data_url.startsWith("data:application/pdf");
 const when = (t?: number) => (t ? new Date(t).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-");
 
@@ -182,7 +185,7 @@ function renderDetail(d: Detail) {
   $("#appDetail").innerHTML = `<div class="detail stagger">
     <div class="detail-head">
       <button class="icon-btn only-mobile" id="detailBack" aria-label="Back to list">${icon("arrow-left")}</button>
-      <div class="avatar-xl"${photo ? ` style="background-image:url('${photo.data_url}')"` : ""}>${photo ? "" : esc(initials(d.name))}</div>
+      <div class="avatar-xl" id="detailAvatar">${esc(initials(d.name))}</div>
       <div class="grow"><h2>${esc(d.name)}</h2>
         <div class="muted small">${esc(d.phone)}${x?.email ? ` · ${esc(x.email)}` : ""}</div>
         <div class="small faint">${seeded ? "Account set up by an admin, no application form" : `${esc(d.application_id)} · applied ${when(d.applied_at)}`}</div></div>
@@ -215,7 +218,7 @@ function renderDetail(d: Detail) {
         ? `<div class="doc-grid">${d.docs
             .map(
               (doc, i) => `<figure class="doc-card" ${isPdf(doc) ? `data-pdf="${i}"` : `data-img="${imgs.indexOf(doc)}"`}>
-            <div class="doc-media">${isPdf(doc) ? `<div class="pdf">${icon("file")}<b>PDF</b></div>` : doc.data_url ? `<img src="${doc.data_url}" alt="${esc(doc.label)}" loading="lazy">` : `<div class="pdf">${icon("alert")}<b>Missing</b></div>`}</div>
+            <div class="doc-media">${isPdf(doc) ? `<div class="pdf">${icon("file")}<b>PDF</b></div>` : safe(doc.data_url) ? `<img src="${esc(safe(doc.data_url))}" alt="${esc(doc.label)}" loading="lazy">` : `<div class="pdf">${icon("alert")}<b>Missing</b></div>`}</div>
             <figcaption><span>${esc(doc.label)}</span>${chip(doc.review_status)}</figcaption></figure>`,
             )
             .join("")}</div><p class="small faint" style="margin-top:8px">Click a document to enlarge it.</p>`
@@ -229,6 +232,11 @@ function renderDetail(d: Detail) {
     }</div>
   </div>`;
 
+  const av = $("#detailAvatar");
+  if (photo && safe(photo.data_url)) {
+    av.style.backgroundImage = `url("${safe(photo.data_url)}")`;
+    av.textContent = "";
+  }
   $("#detailBack").addEventListener("click", () => {
     selected = "";
     layout().classList.remove("has-selection");
@@ -239,7 +247,7 @@ function renderDetail(d: Detail) {
   $("#appDetail").querySelectorAll<HTMLElement>("[data-pdf]").forEach((el) =>
     el.addEventListener("click", () => {
       const a = document.createElement("a");
-      a.href = d.docs[Number(el.dataset.pdf)].data_url;
+      a.href = safe(d.docs[Number(el.dataset.pdf)].data_url);
       a.download = `${d.name.replace(/\s+/g, "-")}-${d.docs[Number(el.dataset.pdf)].type}.pdf`;
       a.click();
     }),
@@ -293,7 +301,7 @@ function lightbox(imgs: Doc[], start: number) {
   const paint = () => {
     ov.innerHTML = `<button class="lb-x" aria-label="Close">${icon("x")}</button>
       ${imgs.length > 1 ? `<button class="lb-nav prev" aria-label="Previous">${icon("arrow-left")}</button><button class="lb-nav next" aria-label="Next">${icon("arrow-right")}</button>` : ""}
-      <img src="${imgs[i].data_url}" alt="${esc(imgs[i].label)}"><div class="lb-cap">${esc(imgs[i].label)} <span>${i + 1} / ${imgs.length}</span></div>`;
+      <img src="${esc(safe(imgs[i].data_url))}" alt="${esc(imgs[i].label)}"><div class="lb-cap">${esc(imgs[i].label)} <span>${i + 1} / ${imgs.length}</span></div>`;
   };
   const go = (n: number) => {
     i = (n + imgs.length) % imgs.length;

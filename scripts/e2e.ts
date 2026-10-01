@@ -179,6 +179,12 @@ export const done = (async () => {
   assert.equal(auto.job.agreed_price, 260, "proposing the same price the other side proposed is an agreement");
   assert.equal((await depart(welder.token, j2.id)).job.status, "accepted");
   await call("POST", `/api/worker/jobs/${j2.id}/start`, {}, welder.token);
+  // the money agreed for a job in progress can't be withdrawn out from under the technician
+  const heldNow = await call("GET", "/api/customer/profile", undefined, custTok);
+  assert.equal(heldNow.held, 260, "the agreed K260 is set aside");
+  const sneaky = await call("POST", "/api/customer/withdraw", { amount: heldNow.balance, provider: "MTN MoMo", phone: "0966555444" }, custTok);
+  assert.equal(sneaky.http, 400);
+  assert.match(sneaky.error, /K260 is set aside/);
   const done2 = await call("POST", `/api/worker/jobs/${j2.id}/complete`, {}, welder.token);
   assert.equal(done2.job.final_price, 260, "the agreed price is what gets charged");
   await call("POST", `/api/jobs/${j2.id}/pay`, {}, custTok);
@@ -187,6 +193,7 @@ export const done = (async () => {
   // ---- customer wallet: profile, withdrawal
   const prof = await call("GET", "/api/customer/profile", undefined, custTok);
   assert.equal(prof.balance, 520);
+  assert.equal(prof.held, 0, "nothing is set aside once the jobs are paid");
   assert.equal(prof.trips, 2);
   assert.equal(prof.spent, 480);
   assert.deepEqual(prof.transactions.map((t: any) => t.type), ["payment", "payment", "deposit", "deposit"]);
@@ -324,6 +331,49 @@ export const done = (async () => {
   assert.equal((await call("GET", "/api/worker/state", undefined, p2.token)).offer, null);
   assert.ok((await call("GET", "/api/worker/state", undefined, tech.token)).offer, "the other plumber gets the offer");
   await call("POST", `/api/jobs/${r5.id}/cancel`, {}, custTok);
+
+  // ---- uploads are only ever real images / PDFs: anything else could carry script into the admin's browser
+  const evil = await register("0966777888", "worker", "Evil Applicant");
+  const kinOk = { name: "Kin Person", relationship: "Friend", phone: "0955000999" };
+  const tryApply = (docOverride: any) => call("POST", "/api/worker/apply", { ...form, full_name: "Evil Applicant", next_of_kin: kinOk, docs: { ...docs, ...docOverride } }, evil.token);
+  assert.equal((await tryApply({ profilePhoto: { dataUrl: 'data:image/png;base64,AAAA"><img src=x onerror=alert(1)>' } })).http, 400, "quotes and tags in an image string are refused");
+  assert.equal((await tryApply({ profilePhoto: { dataUrl: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" } })).http, 400, "SVG can carry script, so it is refused");
+  assert.equal((await tryApply({ certificate: { dataUrl: "data:text/html;base64,PHNjcmlwdD4=" } })).http, 400, "so is HTML");
+  assert.equal((await tryApply({ previousWork: [{ dataUrl: "data:image/png;base64,AAAA" }, { dataUrl: "javascript:alert(1)" }] })).http, 400, "one bad file in a list refuses the whole application");
+  assert.equal((await call("POST", "/api/worker/photo", { dataUrl: "data:image/png;base64,AAAA'));alert(1);//" }, tech.token)).http, 400, "same for a changed profile photo");
+  assert.equal((await tryApply({ certificate: { dataUrl: "data:application/pdf;base64,JVBERi0xLjQ=" } })).http, 200, "a real PDF is fine");
+  assert.equal((await call("POST", "/api/auth/lookup", { phone: "0966777888" }, undefined)).name, undefined, "looking up a number never reveals a name");
+
+  // ---- letting a job go clears everything agreed with that technician, so the next one starts fresh
+  const r6 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Shower drain", location: LUSAKA }, custTok)).job;
+  await call("POST", `/api/worker/jobs/${r6.id}/accept`, { location: NEAR }, p2.token);
+  await propose(p2.token, 200, r6.id);
+  assert.equal((await acceptPrice(custTok, r6.id)).job.agreed_price, 200);
+  await call("POST", `/api/worker/jobs/${r6.id}/release`, {}, p2.token);
+  const fresh = (await call("GET", `/api/jobs/${r6.id}`, undefined, custTok)).job;
+  assert.equal(fresh.status, "searching");
+  assert.equal(fresh.agreed_price, undefined, "the old agreement is gone");
+  assert.equal(fresh.final_price, undefined);
+  assert.equal(fresh.proposal, undefined);
+  await call("POST", `/api/worker/jobs/${r6.id}/accept`, { location: NEAR }, tech.token);
+  assert.equal((await depart(tech.token, r6.id)).http, 400, "the next technician can't inherit the previous price and skip negotiating");
+  assert.equal((await call("GET", `/api/jobs/${r6.id}`, undefined, custTok)).job.agreed_price, undefined);
+  await call("POST", `/api/jobs/${r6.id}/cancel`, {}, custTok);
+
+  // ---- a negotiation nobody finishes doesn't trap the customer and technician forever
+  process.env.NEGOTIATION_MIN = "0.02"; // 1.2 seconds
+  const r7 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Stalled", location: LUSAKA }, custTok)).job;
+  await call("POST", `/api/worker/jobs/${r7.id}/accept`, { location: NEAR }, p2.token);
+  await propose(p2.token, 200, r7.id);
+  await acceptPrice(custTok, r7.id); // agreed, but the technician never sets off
+  await sleep(1500);
+  const stalled = (await call("GET", `/api/jobs/${r7.id}`, undefined, custTok)).job;
+  assert.equal(stalled.status, "searching", "a stalled negotiation goes back out to other technicians");
+  assert.equal(stalled.agreed_price, undefined);
+  assert.equal((await call("GET", "/api/worker/state", undefined, p2.token)).active_job, null, "the technician is free again");
+  assert.equal((await call("GET", "/api/worker/state", undefined, p2.token)).offer, null, "and isn't offered the same job again");
+  delete process.env.NEGOTIATION_MIN;
+  await call("POST", `/api/jobs/${r7.id}/cancel`, {}, custTok);
 
   // two technicians tap Accept in the same instant: exactly one gets the job
   const r4 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Broken tap", location: LUSAKA }, custTok)).job;

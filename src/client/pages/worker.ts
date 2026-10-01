@@ -1,5 +1,5 @@
 import type { JobView, LatLng, OfferView, WalletSummary, Worker } from "../../../shared/types";
-import { $, api, beep, confirmSignOut, countUp, esc, fmtDist, fmtEta, forgetPhoto, getPosition, haversineKm, hydratePhotos, icon, money, moneySheet, openSheet, photoToDataUrl, poll, requireRole, setSheet, toast, watchIdle } from "../lib";
+import { $, api, beep, confirmSignOut, countUp, esc, fmtDist, fmtEta, forgetPhoto, getPosition, haversineKm, hydratePhotos, icon, money, moneySheet, openSheet, photoToDataUrl, poll, requireRole, setSheet, toast, watchDevicePosition, watchIdle } from "../lib";
 import { centerOn, fit, GlideMarker, keepInView, makeMap, routeLine } from "../map";
 import { chatButton, chatReset, chatSync } from "../chat";
 import { bindNego, negoHtml, negoKey } from "../nego";
@@ -59,17 +59,14 @@ const badge = (name: string, tone = "") => `<div class="icon-badge ${tone}">${ic
 
 /* ------------------------------------------------------------ location */
 
+let stopGps: (() => void) | null = null;
 function watchGps() {
-  if (!realGps || !("geolocation" in navigator)) return;
-  navigator.geolocation.watchPosition(
-    (p) => {
-      myPos = { lat: p.coords.latitude, lng: p.coords.longitude };
-      me.moveTo(myPos, 800);
-      onPosition();
-    },
-    () => undefined,
-    { enableHighAccuracy: true, maximumAge: 5000 },
-  );
+  if (!realGps || stopGps) return; // one watcher only, however many times the technician goes online
+  stopGps = watchDevicePosition((p) => {
+    myPos = p;
+    me.moveTo(myPos, 800);
+    onPosition();
+  });
 }
 
 function startHeartbeat() {
@@ -627,8 +624,8 @@ function showOffer(o: OfferView) {
       <div class="ring"><svg width="56" height="56"><circle class="bg" cx="28" cy="28" r="24"/><circle class="fg" id="ringFg" cx="28" cy="28" r="24" stroke-dasharray="${CIRC}" stroke-dashoffset="0"/></svg><b id="ringNum">20</b></div></div>
     <div class="box mt small"><span class="muted">Problem:</span> ${esc(o.description)}</div>
     <div class="row between mt small"><span class="row" style="gap:6px">${icon("pin")} ${esc(o.address)}</span><span class="strong num">${fmtDist(o.distance_km)} · ${fmtEta(o.eta_sec)}</span></div>
-    <div class="earn mt"><div class="small muted">You earn, after ${Math.round(o.commission_rate * 100)}% commission</div>
-      <div class="big">${money(o.net_earnings)}</div><div class="small muted">Customer pays ${money(o.price)}</div></div>
+    <div class="earn mt"><div class="small muted">You earn at least, after ${Math.round(o.commission_rate * 100)}% commission</div>
+      <div class="big">${money(o.net_earnings)}</div><div class="small muted">Starting price ${money(o.price)}. You agree the final price with the customer first.</div></div>
     <div class="row mt"><button class="btn btn-secondary btn-lg" id="decline" style="width:38%">Decline</button>
       <button class="btn btn-green btn-lg" id="accept" style="width:62%">Accept job</button></div></div>`;
   document.body.appendChild(ov);

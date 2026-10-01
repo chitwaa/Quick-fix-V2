@@ -227,11 +227,13 @@ export function poll(fn: () => Promise<void>, ms: number) {
     }
   };
   const id = setInterval(tick, ms);
-  document.addEventListener("visibilitychange", () => !document.hidden && tick());
+  const onVisible = () => !document.hidden && tick();
+  document.addEventListener("visibilitychange", onVisible);
   tick();
   return () => {
     stop = true;
     clearInterval(id);
+    document.removeEventListener("visibilitychange", onVisible); // otherwise every stopped poll still fires when the tab returns
   };
 }
 

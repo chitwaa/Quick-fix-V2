@@ -77,7 +77,10 @@ async function acquireLocation(): Promise<boolean> {
   return true;
 }
 
+let following = false;
 function followDevice() {
+  if (following) return;
+  following = true;
   let lastGeocoded = here;
   watchDevicePosition((p) => {
     here = p;
@@ -229,7 +232,7 @@ async function showProfile() {
   render(`${tabsHtml("profile")}<div class="stagger">
     <div class="row prof-head"><div class="avatar-lg">${esc(initials)}</div>
       <div class="grow"><h2>${esc(p.user.full_name)}</h2><div class="small muted">${esc(p.user.phone)}</div></div></div>
-    <div class="wallet-card"><div class="lbl">QuickFix balance</div><div class="bal" id="bal">${money(0)}</div>
+    <div class="wallet-card"><div class="lbl">QuickFix balance</div><div class="bal" id="bal">${money(0)}</div>${p.held ? `<div class="held">${money(p.held)} set aside for your current job</div>` : ""}
       <div class="wc-actions"><button class="solid" id="dep">Deposit</button><button id="wdr">Withdraw</button></div></div>
     <div class="stats">
       <div class="stat"><b>${p.trips}</b><span>Jobs</span></div>
@@ -253,14 +256,15 @@ async function showProfile() {
   countUp($("#bal"), p.balance);
   $("#dep").addEventListener("click", () => deposit(() => void showProfile()));
   $("#wdr").addEventListener("click", () => {
-    if (p.balance < 10) return toast("You need at least K10 to withdraw", "error");
+    const free = Math.max(0, Math.round((p.balance - p.held) * 100) / 100);
+    if (free < 10) return toast(p.held ? "Your balance is set aside for your current job" : "You need at least K10 to withdraw", "error");
     moneySheet({
       title: "Withdraw",
-      sub: `Available <b class="num">${money(p.balance)}</b>. Minimum K10.`,
+      sub: `Available <b class="num">${money(free)}</b>${p.held ? ` (${money(p.held)} is set aside for your job)` : ""}. Minimum K10.`,
       cta: "Withdraw",
       phone: user.phone,
-      amount: p.balance,
-      max: p.balance,
+      amount: free,
+      max: free,
       onSubmit: async (amount, provider, phone) => {
         const r = await api<{ reference: string }>("POST", "/customer/withdraw", { amount, provider, phone });
         return `${money(amount)} sent to ${provider} (${r.reference}, simulated)`;

@@ -13,6 +13,7 @@ interface Msg {
 
 let ctx: { jobId: string; title: string } | null = null;
 let panel: HTMLElement | null = null;
+let stopChatPoll: (() => void) | null = null;
 const known = new Map<string, number>();
 
 const seenKey = (id: string) => `qf_seen_${getUser()?.id ?? ""}_${id}`;
@@ -59,6 +60,8 @@ document.addEventListener("click", (e) => {
 });
 
 function closeChat() {
+  stopChatPoll?.(); // a finished job must not leave the thread polling in the background
+  stopChatPoll = null;
   panel?.remove();
   panel = null;
 }
@@ -95,17 +98,14 @@ function openChat() {
     if (stick || m.mine) list.scrollTop = list.scrollHeight;
   };
 
-  const stop = poll(async () => {
+  stopChatPoll = poll(async () => {
     const r = await api<{ messages: Msg[] }>("GET", `/jobs/${jobId}/messages?after=${last}`);
     r.messages.forEach(add);
     setSeen(jobId, theirs);
     known.set(jobId, Math.max(known.get(jobId) ?? 0, theirs));
   }, 2000);
 
-  const close = () => {
-    stop();
-    closeChat();
-  };
+  const close = () => closeChat();
   el.querySelector("[data-back]")!.addEventListener("click", close);
   el.querySelector("form")!.addEventListener("submit", async (e) => {
     e.preventDefault();

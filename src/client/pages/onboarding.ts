@@ -62,7 +62,8 @@ function readPdf(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     if (file.size > 600 * 1024) return reject(new Error("PDFs must be under 600 KB. Try a photo instead."));
     const r = new FileReader();
-    r.onload = () => resolve(r.result as string);
+    // Some browsers label a PDF with an empty type; the server only accepts a proper application/pdf data URL.
+    r.onload = () => resolve((r.result as string).replace(/^data:[^;]*;base64,/, "data:application/pdf;base64,"));
     r.onerror = () => reject(new Error("Could not read file"));
     r.readAsDataURL(file);
   });

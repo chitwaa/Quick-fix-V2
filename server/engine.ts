@@ -15,6 +15,8 @@ export const cfg = () => ({
   driveKmh: Number(process.env.DRIVE_SPEED_KMH ?? 25),
   /** A request is shown to every eligible technician at once for this long; the first to accept gets the job. */
   searchWindowMs: 60_000,
+  /** A negotiation nobody finishes (no agreement, or agreed but the technician never sets off) lapses after this long. */
+  negotiationMs: Number(process.env.NEGOTIATION_MIN ?? 20) * 60_000,
   /** Only technicians this close (straight line) to the job are notified. */
   radiusKm: Number(process.env.MATCH_RADIUS_KM ?? 5),
   heartbeatMs: 90_000,
@@ -77,9 +79,29 @@ export function acceptJob(db: DB, job: Job, workerId: string, start: LatLng | un
   job.worker_start = start ?? db.workers[workerId]?.location ?? job.location;
 }
 
+/** Takes the job back from its technician and puts it out to the others, clearing everything agreed with that technician. */
+export function releaseJob(db: DB, job: Job, now: number) {
+  if (job.worker_id && !job.tried.includes(job.worker_id)) job.tried.push(job.worker_id);
+  job.status = "searching";
+  job.worker_id = undefined;
+  job.accepted_at = undefined;
+  job.worker_start = undefined;
+  job.proposal = undefined;
+  job.agreed_price = undefined;
+  job.final_price = undefined;
+  job.price_agreed_at = undefined;
+  job.search_started_at = now;
+  delete db.messages[job.id];
+}
+
 /** Lazily advances a job's state machine. Returns true when the job was modified. */
 export function advanceJob(db: DB, job: Job, now: number): boolean {
   let dirty = false;
+
+  if (job.status === "negotiating" && job.accepted_at && now - job.accepted_at > cfg().negotiationMs) {
+    releaseJob(db, job, now);
+    dirty = true;
+  }
 
   if (job.status === "searching") {
     // Nobody left who could take it (none online nearby, or all declined), or the search window ran out.
