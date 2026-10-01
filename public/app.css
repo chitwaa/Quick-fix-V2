@@ -394,3 +394,57 @@ html, body { touch-action: manipulation; }
 
 .admin-add { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 14px; align-items: center; }
 .admin-add .form-input { margin: 0; }
+
+/* ---- Animations: sheets, sign-out, profile ---- */
+.overlay.closing { animation: fadeOut 200ms ease forwards; }
+.overlay.closing .pop { animation: popDown 200ms ease forwards; }
+.pop { animation: popUp 420ms cubic-bezier(0.2, 0.9, 0.25, 1.08) both; }
+@keyframes popUp { from { opacity: 0; transform: translateY(56px) scale(0.96); } to { opacity: 1; transform: none; } }
+@keyframes popDown { to { opacity: 0; transform: translateY(40px) scale(0.97); } }
+@keyframes fadeOut { to { opacity: 0; } }
+@keyframes riseIn { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@media (max-width: 899px) { .wd-card { margin-bottom: max(12px, env(safe-area-inset-bottom)); } }
+
+.stagger > * { animation: riseIn 520ms var(--ease) both; }
+.stagger > *:nth-child(1) { animation-delay: 0ms; } .stagger > *:nth-child(2) { animation-delay: 70ms; }
+.stagger > *:nth-child(3) { animation-delay: 140ms; } .stagger > *:nth-child(4) { animation-delay: 210ms; }
+.stagger > *:nth-child(5) { animation-delay: 280ms; } .stagger > *:nth-child(6) { animation-delay: 350ms; }
+.stagger > *:nth-child(n+7) { animation-delay: 420ms; }
+
+.so-ic { width: 56px; height: 56px; border-radius: 18px; background: var(--surface-2); display: flex; align-items: center; justify-content: center; margin-bottom: 14px; animation: soWiggle 900ms 300ms ease both; }
+.so-ic .i { width: 26px; height: 26px; }
+@keyframes soWiggle { 0%, 100% { transform: none; } 30% { transform: translateX(5px) rotate(6deg); } 60% { transform: translateX(-3px) rotate(-3deg); } }
+
+.goodbye { position: fixed; inset: 0; z-index: 2000; background: var(--surface); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; animation: byeIn 380ms ease both; }
+.goodbye .logo-mark { width: 84px; height: 84px; border-radius: 26px; animation: byeLogo 1200ms 150ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.goodbye .logo-mark .i { width: 42px; height: 42px; }
+.goodbye h2 { font-size: 1.35rem; animation: riseIn 600ms 380ms var(--ease) both; }
+.bye-bar { width: 120px; height: 4px; border-radius: 4px; background: var(--line); overflow: hidden; animation: riseIn 500ms 450ms var(--ease) both; }
+.bye-bar i { display: block; height: 100%; width: 100%; background: var(--ink); transform-origin: left; animation: byeBar 1200ms 250ms cubic-bezier(0.4, 0, 0.2, 1) both; }
+@keyframes byeIn { from { opacity: 0; backdrop-filter: blur(0); } to { opacity: 1; } }
+@keyframes byeLogo { 0% { transform: scale(0.5) rotate(-35deg); opacity: 0; } 50% { transform: scale(1.1) rotate(10deg); opacity: 1; } 75% { transform: scale(0.97) rotate(-2deg); } 100% { transform: none; } }
+@keyframes byeBar { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+.mini-spin { display: inline-block; width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.4); border-top-color: #fff; vertical-align: -2px; animation: spin 700ms linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.chips-row { display: flex; gap: 8px; flex-wrap: wrap; margin: -4px 0 4px; }
+.chip-btn { font: inherit; font-weight: 600; font-size: 0.84rem; padding: 7px 14px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); cursor: pointer; transition: transform 120ms var(--ease), background var(--t); }
+.chip-btn:active { transform: scale(0.94); background: var(--surface-2); }
+
+/* wallet card */
+.wallet-card { position: relative; overflow: hidden; margin: 14px 0; padding: 18px; border-radius: 22px; color: #fff; background: linear-gradient(135deg, #0b1220 0%, #243044 100%); }
+.wallet-card::after { content: ""; position: absolute; inset: 0; background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.14) 50%, transparent 70%); transform: translateX(-120%); animation: shimmer 3.4s 700ms ease-in-out infinite; pointer-events: none; }
+@keyframes shimmer { 60%, 100% { transform: translateX(120%); } }
+.wallet-card .lbl { font-size: 0.78rem; opacity: 0.7; letter-spacing: 0.04em; text-transform: uppercase; }
+.wallet-card .bal { font-size: 2.1rem; font-weight: 800; letter-spacing: -0.03em; margin: 2px 0 14px; font-variant-numeric: tabular-nums; }
+.wc-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; position: relative; z-index: 1; }
+.wc-actions button { font: inherit; font-weight: 700; font-size: 0.92rem; padding: 12px 0; border-radius: 14px; border: 1px solid rgba(255, 255, 255, 0.3); background: transparent; color: #fff; cursor: pointer; transition: transform 120ms var(--ease), background var(--t); }
+.wc-actions button.solid { background: #fff; color: var(--ink); border-color: #fff; }
+.wc-actions button:active { transform: scale(0.96); }
+.prof-head { gap: 14px; }
+.prof-head .avatar-lg { width: 60px; height: 60px; font-size: 1.15rem; }
+
+/* price change */
+.price-note { display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; padding: 10px 12px; border-radius: 14px; background: var(--amber-50); color: var(--amber); font-size: 0.86rem; animation: riseIn 400ms var(--ease) both; }
+.price-note .i { flex: none; width: 18px; height: 18px; margin-top: 2px; }
+.price-note span { color: var(--ink-2); }

@@ -134,6 +134,7 @@ function paint(o: Overview) {
   $("#kpis").innerHTML = [
     kpi("Commission earned", money(s.commission_earned), "hero"),
     kpi("Gross job value", money(s.gmv)),
+    kpi("Held for customers", money(s.customer_balances)),
     kpi("Held for technicians", money(s.wallet_liability)),
     kpi("Earned by technicians", money(s.worker_payouts)),
     kpi("Withdrawn by technicians", money(s.withdrawn)),

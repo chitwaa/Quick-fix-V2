@@ -7,17 +7,19 @@ On-demand skilled workers, Yango-style. Customers request a plumber, electrician
 | Flow | Where |
 | --- | --- |
 | Logo splash, then sign in as Customer or Technician with phone number + demo code | `public/index.html`, `public/login.html` |
-| Customer: pick service, drag pin, request, live tracking, chat, call, pay through QuickFix, rate | `public/customer.html` |
+| Customer: pick service, drag pin, request, live tracking, chat, call, pay from QuickFix balance, rate; Profile tab with deposits and withdrawals | `public/customer.html` |
 | Technician: register + upload documents, verification, go online, job offers, drive to customer, chat, wallet | `public/onboarding.html`, `public/worker.html` |
 | Admin: commission earned, money held in wallets, approve/reject technicians, view documents, change commission %, manage admins | `public/admin.html` |
 | API (TypeScript serverless function) | `api/index.ts` -> `server/` |
 | Frontend logic (TypeScript, bundled by esbuild) | `src/client/` |
 
 ### How the money works
-- **Customers pay QuickFix, never the technician.** There is no cash or mobile-money choice: one Pay button, and the money sits with the platform (payment is simulated for now).
-- The commission (default **15%**, editable in the admin dashboard) is split off at payment time and recorded on the payment (`commission_amount`, `worker_payout_amount`). QuickFix always keeps its cut because the technician never handles the customer's money.
-- The technician's share is credited to their in-app wallet and stays there until they **withdraw** it (Earnings tab, minimum K10, to MTN MoMo / Airtel Money / Zamtel Kwacha). Withdrawals are **simulated**: the wallet is debited and logged, but no real money moves.
-- Admin dashboard shows total commission earned, gross job value, money held for technicians and money withdrawn.
+- **Customers pay from a QuickFix balance.** They **deposit** money (simulated mobile-money top-up, K10 to K10,000 at a time) from the Profile tab and can **withdraw** what is left. Paying a job takes the amount from that balance; if it is short, the Pay button turns into "Top up K…".
+- **Customers pay QuickFix, never the technician.** There is no cash option: the money moves from the customer's balance to the platform, and QuickFix keeps its commission (default **15%**, editable in the admin dashboard) before crediting the technician's wallet. The commission is recorded on every payment (`commission_amount`, `worker_payout_amount`).
+- The technician's share stays in their in-app wallet until they **withdraw** it (Earnings tab, minimum K10, to MTN MoMo / Airtel Money / Zamtel Kwacha).
+- All deposits and withdrawals are **simulated**: balances change and are logged, but no real money moves.
+- **Price changes:** once a technician has arrived or is working they can tap **Adjust price** (K10 up to 3x the quote) and must give a reason. The customer sees the new price and the reason immediately, and pays the adjusted total.
+- Admin dashboard shows total commission earned, gross job value, money held for customers and technicians, and money withdrawn.
 
 ### Technician verification
 - Registration collects NRC, certificates, proof of address, a **profile photo** and **next of kin** (name, relationship and a phone number different from the technician's). Admins see the next of kin next to each application.

@@ -266,3 +266,113 @@ export function photoToDataUrl(file: File, max = 640): Promise<string> {
     reader.readAsDataURL(file);
   });
 }
+
+/* ---- animated sheets, money, sign-out ---- */
+
+/** A bottom sheet (centred on desktop) that springs up over a dimmed backdrop. */
+export function openSheet(inner: string, cls = ""): { el: HTMLElement; close: () => void } {
+  const ov = document.createElement("div");
+  ov.className = "overlay";
+  ov.innerHTML = `<div class="wd-card pop ${cls}" role="dialog" aria-modal="true">${inner}</div>`;
+  document.body.appendChild(ov);
+  const close = () => {
+    if (ov.classList.contains("closing")) return;
+    ov.classList.add("closing");
+    setTimeout(() => ov.remove(), 210);
+  };
+  ov.addEventListener("click", (e) => e.target === ov && close());
+  return { el: ov.querySelector<HTMLElement>(".wd-card")!, close };
+}
+
+export const PROVIDERS = ["MTN MoMo", "Airtel Money", "Zamtel Kwacha"];
+
+export interface MoneySheetOpts {
+  title: string;
+  sub: string;
+  cta: string;
+  phone: string;
+  amount?: number;
+  max?: number;
+  chips?: number[];
+  /** Does the (simulated) transfer and returns the message to show. */
+  onSubmit: (amount: number, provider: string, phone: string) => Promise<string>;
+  onDone?: () => void;
+}
+
+/** Deposit / withdraw sheet: amount, mobile money provider and number. Used on both the customer and technician sides. */
+export function moneySheet(o: MoneySheetOpts) {
+  let provider = PROVIDERS[0];
+  const { el, close } = openSheet(`<form>
+    <h2>${esc(o.title)}</h2>
+    <p class="small muted">${o.sub}</p>
+    <div class="field"><label for="msAmount">Amount (K)</label><input id="msAmount" type="number" inputmode="decimal" min="10" ${o.max ? `max="${o.max}"` : ""} step="0.01" value="${o.amount ?? ""}" placeholder="0.00" required></div>
+    ${o.chips ? `<div class="chips-row">${o.chips.map((n) => `<button type="button" class="chip-btn" data-amt="${n}">K${n}</button>`).join("")}</div>` : ""}
+    <div class="providers" id="msProviders">${PROVIDERS.map((p) => `<button type="button" class="${p === provider ? "on" : ""}" data-p="${p}">${p}</button>`).join("")}</div>
+    <div class="field"><label for="msPhone">Mobile money number</label><input id="msPhone" type="tel" inputmode="tel" value="${esc(o.phone)}" required></div>
+    <button class="btn btn-primary btn-lg" id="msGo" type="submit">${esc(o.cta)}</button>
+    <button class="link-btn block" id="msCancel" type="button" style="margin-top:10px">Cancel</button></form>`);
+  const amount = $<HTMLInputElement>("#msAmount", el);
+  el.querySelector("#msCancel")!.addEventListener("click", close);
+  el.querySelectorAll<HTMLButtonElement>("[data-amt]").forEach((b) => b.addEventListener("click", () => (amount.value = b.dataset.amt!)));
+  el.querySelectorAll<HTMLButtonElement>("#msProviders button").forEach((b) =>
+    b.addEventListener("click", () => {
+      provider = b.dataset.p!;
+      el.querySelectorAll("#msProviders button").forEach((x) => x.classList.toggle("on", x === b));
+    }),
+  );
+  el.querySelector("form")!.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $<HTMLButtonElement>("#msGo", el);
+    btn.disabled = true;
+    btn.innerHTML = `<span class="mini-spin"></span> Sending`;
+    try {
+      await new Promise((r) => setTimeout(r, 1100));
+      const msg = await o.onSubmit(Number(amount.value), provider, $<HTMLInputElement>("#msPhone", el).value);
+      close();
+      toast(msg, "success");
+      o.onDone?.();
+    } catch (ex) {
+      toast((ex as Error).message, "error");
+      btn.disabled = false;
+      btn.textContent = o.cta;
+    }
+  });
+  amount.focus({ preventScroll: true });
+}
+
+/** Counts a money figure up from zero, so balances feel alive instead of just appearing. */
+export function countUp(el: HTMLElement, to: number, ms = 800) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches || to === 0) {
+    el.textContent = money(to);
+    return;
+  }
+  const t0 = performance.now();
+  const step = (t: number) => {
+    const k = Math.min(1, (t - t0) / ms);
+    el.textContent = money(to * (1 - Math.pow(1 - k, 3)));
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+/** Sign-out: a confirmation sheet, then a short goodbye animation before leaving. */
+export function confirmSignOut(name: string) {
+  if (document.getElementById("signoutSheet")) return;
+  const first = (name || "").split(" ")[0] || "there";
+  const { el, close } = openSheet(
+    `<div class="so-ic">${icon("log-out")}</div><h2>Sign out, ${esc(first)}?</h2>
+    <p class="small muted" style="margin:4px 0 18px">You'll sign back in with your phone number and the verification code.</p>
+    <button class="btn btn-primary btn-lg" id="soYes">Sign out</button>
+    <button class="btn btn-secondary btn-lg" id="soNo" style="margin-top:10px">Stay signed in</button>`,
+    "signout",
+  );
+  el.parentElement!.id = "signoutSheet";
+  el.querySelector("#soNo")!.addEventListener("click", close);
+  el.querySelector("#soYes")!.addEventListener("click", () => {
+    const bye = document.createElement("div");
+    bye.className = "goodbye";
+    bye.innerHTML = `<span class="logo-mark">${icon("wrench")}</span><h2>See you soon, ${esc(first)}</h2><div class="bye-bar"><i></i></div>`;
+    document.body.appendChild(bye);
+    setTimeout(() => logout(), matchMedia("(prefers-reduced-motion: reduce)").matches ? 300 : 1500);
+  });
+}

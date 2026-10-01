@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import type {
   ChatMessage,
+  CustomerProfile,
   Job,
   LatLng,
   Role,
@@ -348,6 +349,20 @@ route("POST", "/api/jobs/:id/pay", (c) => {
   if (job.customer_id !== u.id) throw new HttpError(404, "Job not found");
   if (advanceAll(c.db, c.now)) c.dirty = true;
   if (job.status !== "completed") throw bad("This job is not ready for payment");
+  const total = job.final_price ?? job.quoted_price;
+  const balance = u.wallet_balance ?? 0;
+  if (balance < total) throw bad(`Your QuickFix balance is K${balance.toFixed(2)}. Top up K${round2(total - balance).toFixed(2)} to pay.`);
+  u.wallet_balance = round2(balance - total);
+  c.db.customerTx.push({
+    id: uid("ctx"),
+    user_id: u.id,
+    type: "payment",
+    amount: -total,
+    balance_after: u.wallet_balance,
+    job_id: job.id,
+    description: `${skillById(job.skill_id)?.name ?? "Service"} job paid`,
+    created_at: c.now,
+  });
   payJob(c.db, job, c.now);
   c.dirty = true;
   return { job: jobView(c.db, job, c.now, "customer") };
@@ -403,6 +418,45 @@ route("POST", "/api/jobs/:id/messages", (c) => {
   if (list.length > 200) list.splice(0, list.length - 200);
   c.dirty = true;
   return { message: { ...msg, mine: true } };
+});
+
+/* customer wallet: simulated deposits and withdrawals, payments come out of this balance */
+
+function customerProfile(db: DB, u: User): CustomerProfile {
+  const jobs = Object.values(db.jobs).filter((j) => j.customer_id === u.id && j.status === "paid");
+  return {
+    user: { id: u.id, phone: u.phone, full_name: u.full_name },
+    joined: u.created_at,
+    balance: u.wallet_balance ?? 0,
+    trips: jobs.length,
+    spent: round2(jobs.reduce((s, j) => s + (db.payments[j.payment_id ?? ""]?.total_amount ?? 0), 0)),
+    transactions: db.customerTx.filter((t) => t.user_id === u.id).reverse().slice(0, 40), // newest first (the log is append-only)
+  };
+}
+
+route("GET", "/api/customer/profile", (c) => customerProfile(c.db, needUser(c, "customer")));
+
+route("POST", "/api/customer/deposit", (c) => {
+  const u = needUser(c, "customer");
+  const { amount, provider, to } = moneyArgs(c, "deposit");
+  if (amount > 10_000) throw bad("The maximum single deposit is K10,000");
+  if ((u.wallet_balance ?? 0) + amount > 50_000) throw bad("Your account can hold at most K50,000");
+  u.wallet_balance = round2((u.wallet_balance ?? 0) + amount);
+  const reference = `DP-${Math.floor(Math.random() * 9e8 + 1e8)}`;
+  c.db.customerTx.push({ id: uid("ctx"), user_id: u.id, type: "deposit", amount, balance_after: u.wallet_balance, description: `Deposit from ${provider} ${to} (${reference}, simulated)`, created_at: c.now });
+  c.dirty = true;
+  return { ok: true, reference, ...customerProfile(c.db, u) };
+});
+
+route("POST", "/api/customer/withdraw", (c) => {
+  const u = needUser(c, "customer");
+  const { amount, provider, to } = moneyArgs(c, "withdrawal");
+  if (amount > (u.wallet_balance ?? 0)) throw bad("That is more than your QuickFix balance");
+  u.wallet_balance = round2((u.wallet_balance ?? 0) - amount);
+  const reference = `WD-${Math.floor(Math.random() * 9e8 + 1e8)}`;
+  c.db.customerTx.push({ id: uid("ctx"), user_id: u.id, type: "withdrawal", amount: -amount, balance_after: u.wallet_balance, description: `Withdrawal to ${provider} ${to} (${reference}, simulated)`, created_at: c.now });
+  c.dirty = true;
+  return { ok: true, reference, ...customerProfile(c.db, u) };
 });
 
 /* worker */
@@ -555,6 +609,31 @@ function workerJob(c: Ctx, from: Job["status"][]) {
   return { w, job };
 }
 
+/** Changes the job price after accepting. Always explained to the customer, and never silently ignored. */
+function setPrice(job: Job, priceIn: unknown, reason: unknown, now: number) {
+  const price = round2(Number(priceIn));
+  const max = round2(job.quoted_price * 3);
+  if (!Number.isFinite(price) || price < 10) throw bad("The price must be at least K10");
+  if (price > max) throw bad(`The price can be at most K${max} (3 times the original K${job.quoted_price})`);
+  if (price === job.quoted_price) {
+    job.final_price = undefined;
+    job.price_reason = undefined;
+    job.price_updated_at = undefined;
+    return;
+  }
+  const why = str(reason, 120);
+  if (why.length < 3) throw bad("Tell the customer why the price changed");
+  job.final_price = price;
+  job.price_reason = why;
+  job.price_updated_at = now;
+}
+
+route("POST", "/api/worker/jobs/:id/price", (c) => {
+  const { job } = workerJob(c, ["arrived", "in_progress"]);
+  setPrice(job, c.body?.price, c.body?.reason, c.now);
+  return { job: jobView(c.db, job, c.now, "worker") };
+});
+
 route("POST", "/api/worker/jobs/:id/arrived", (c) => {
   const { job } = workerJob(c, ["accepted"]);
   job.status = "arrived";
@@ -572,8 +651,9 @@ route("POST", "/api/worker/jobs/:id/start", (c) => {
 
 route("POST", "/api/worker/jobs/:id/complete", (c) => {
   const { w, job } = workerJob(c, ["in_progress"]);
-  const price = Number(c.body?.final_price);
-  if (Number.isFinite(price) && price > 0 && price <= job.quoted_price * 3) job.final_price = round2(price);
+  if (c.body?.final_price !== undefined && round2(Number(c.body.final_price)) !== (job.final_price ?? job.quoted_price)) {
+    setPrice(job, c.body.final_price, c.body.reason ?? job.price_reason, c.now);
+  }
   job.final_price = job.final_price ?? job.quoted_price;
   job.status = "completed";
   job.completed_at = c.now;
@@ -587,17 +667,23 @@ route("GET", "/api/worker/wallet", (c) => {
 });
 
 const PROVIDERS = ["MTN MoMo", "Airtel Money", "Zamtel Kwacha"];
-const MIN_WITHDRAWAL = 10;
+const MIN_MONEY = 10;
+
+/** Validates the amount / provider / number the user typed for a simulated deposit or withdrawal. */
+function moneyArgs(c: Ctx, verb: string) {
+  const amount = round2(Number(c.body?.amount));
+  const provider = PROVIDERS.includes(c.body?.provider) ? (c.body.provider as string) : undefined;
+  const to = normalizePhone(c.body?.phone);
+  if (!provider) throw bad("Choose a mobile money provider");
+  if (!to) throw bad("Enter a valid mobile money number");
+  if (!Number.isFinite(amount) || amount < MIN_MONEY) throw bad(`The minimum ${verb} is K${MIN_MONEY}`);
+  return { amount, provider, to };
+}
 
 /** Simulated payout: the wallet is debited immediately; no real money moves yet. */
 route("POST", "/api/worker/withdraw", (c) => {
   const w = needWorker(c);
-  const amount = round2(Number(c.body?.amount));
-  const provider = PROVIDERS.includes(c.body?.provider) ? (c.body.provider as string) : undefined;
-  const to = normalizePhone(c.body?.phone);
-  if (!provider) throw bad("Choose where to send the money");
-  if (!to) throw bad("Enter a valid mobile money number");
-  if (!Number.isFinite(amount) || amount < MIN_WITHDRAWAL) throw bad(`The minimum withdrawal is K${MIN_WITHDRAWAL}`);
+  const { amount, provider, to } = moneyArgs(c, "withdrawal");
   if (amount > w.wallet_balance) throw bad("That is more than your wallet balance");
   w.wallet_balance = round2(w.wallet_balance - amount);
   const reference = `WD-${Math.floor(Math.random() * 9e8 + 1e8)}`;
@@ -687,6 +773,7 @@ route("GET", "/api/admin/overview", (c) => {
       gmv: round2(pays.reduce((s, p) => s + p.total_amount, 0)),
       commission_earned: round2(pays.reduce((s, p) => s + p.commission_amount, 0)),
       worker_payouts: round2(pays.reduce((s, p) => s + p.worker_payout_amount, 0)),
+      customer_balances: round2(Object.values(c.db.users).reduce((s, u) => s + (u.role === "customer" ? u.wallet_balance ?? 0 : 0), 0)),
       wallet_liability: round2(Object.values(c.db.workers).reduce((s, w) => s + Math.max(0, w.wallet_balance), 0)),
       withdrawn: round2(-c.db.walletTx.filter((t) => t.type === "withdrawal").reduce((s, t) => s + t.amount, 0)),
       jobs_paid: pays.length,

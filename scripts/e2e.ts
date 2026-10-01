@@ -103,12 +103,46 @@ export const done = (async () => {
   // ---- arrival is detected from the welder's real GPS, then the job runs
   await call("POST", "/api/worker/location", LUSAKA, welder.token);
   assert.equal((await call("GET", `/api/jobs/${job.id}`, undefined, custTok)).job.status, "arrived");
-  await call("POST", `/api/worker/jobs/${job.id}/start`, {}, welder.token);
+  // ---- the technician can change the price while working (never silently ignored)
+  const price = (body: any) => call("POST", `/api/worker/jobs/${job.id}/price`, body, welder.token);
+  assert.equal((await call("POST", `/api/worker/jobs/${job.id}/start`, {}, welder.token)).http, 200);
+  assert.equal((await price({ price: 5, reason: "Cheap" })).http, 400, "below K10");
+  assert.match((await price({ price: 700, reason: "Gold gate" })).error, /at most K660/, "above 3x the quote is refused with a clear message");
+  assert.match((await price({ price: 300 })).error, /why/, "a reason is required");
+  const raised = await price({ price: 300, reason: "Extra materials needed" });
+  assert.equal(raised.http, 200, JSON.stringify(raised));
+  assert.equal(raised.job.final_price, 300);
+  const seenPrice = (await call("GET", `/api/jobs/${job.id}`, undefined, custTok)).job;
+  assert.equal(seenPrice.final_price, 300, "the customer sees the new price");
+  assert.equal(seenPrice.price_reason, "Extra materials needed", "and why");
+  assert.equal(seenPrice.quoted_price, 220, "next to the original");
+  const restored = await price({ price: 220 });
+  assert.equal(restored.job.final_price, undefined, "going back to the original clears the change");
+  assert.equal(restored.job.price_reason, undefined);
   assert.equal((await call("POST", `/api/worker/jobs/${job.id}/complete`, {}, welder.token)).job.status, "completed");
+  assert.equal((await price({ price: 400, reason: "Too late" })).http, 400, "no price changes after the job is complete");
 
-  // ---- pay by mobile money: 15% commission, the rest sits in the welder's wallet
+  // ---- customer pays from their QuickFix balance: nothing to pay with yet, so top up first
+  const topUp = (amount: number, extra: any = {}) => call("POST", "/api/customer/deposit", { amount, provider: "MTN MoMo", phone: "0966555444", ...extra }, custTok);
+  const broke = await call("POST", `/api/jobs/${job.id}/pay`, {}, custTok);
+  assert.equal(broke.http, 400);
+  assert.match(broke.error, /Top up K220/);
+  assert.equal((await topUp(5)).http, 400, "below the K10 minimum");
+  assert.equal((await topUp(20000)).http, 400, "above the single-deposit limit");
+  assert.equal((await topUp(100, { provider: "Cash" })).http, 400, "unknown provider");
+  assert.equal((await topUp(100, { phone: "12" })).http, 400, "bad number");
+  assert.equal((await call("POST", "/api/customer/deposit", { amount: 100, provider: "MTN MoMo", phone: "0966555444" }, welder.token)).http, 403, "technicians have no customer wallet");
+  const dep = await topUp(100);
+  assert.equal(dep.http, 200, JSON.stringify(dep));
+  assert.equal(dep.balance, 100);
+  assert.match(dep.reference, /^DP-/);
+  assert.match((await call("POST", `/api/jobs/${job.id}/pay`, {}, custTok)).error, /Top up K120/, "K100 is not enough for K220");
+  assert.equal((await topUp(900)).balance, 1000);
+
+  // ---- pay: 15% commission, the rest sits in the welder's wallet
   const paid = (await call("POST", `/api/jobs/${job.id}/pay`, {}, custTok)).job;
   assert.equal(paid.payment.payment_method, "platform", "customers pay QuickFix, there is no cash / mobile-money choice");
+  assert.equal((await call("GET", "/api/customer/profile", undefined, custTok)).balance, 780, "K220 left the customer's balance");
   assert.equal(paid.payment.commission_amount, 33);
   assert.equal(paid.payment.worker_payout_amount, 187);
   assert.equal((await call("GET", "/api/worker/wallet", undefined, welder.token)).balance, 187);
@@ -119,26 +153,38 @@ export const done = (async () => {
   const j2 = (await call("POST", "/api/jobs", { skill_id: "welder", description: "Burglar bars", location: LUSAKA }, custTok)).job;
   await call("POST", `/api/worker/jobs/${j2.id}/accept`, { location: NEAR }, welder.token);
   await call("POST", `/api/worker/jobs/${j2.id}/start`, {}, welder.token);
-  await call("POST", `/api/worker/jobs/${j2.id}/complete`, {}, welder.token);
+  const done2 = await call("POST", `/api/worker/jobs/${j2.id}/complete`, { final_price: 260, reason: "Extra burglar bars" }, welder.token);
+  assert.equal(done2.job.final_price, 260, "the price can also be set when completing");
   await call("POST", `/api/jobs/${j2.id}/pay`, {}, custTok);
-  assert.equal((await call("GET", "/api/worker/wallet", undefined, welder.token)).balance, 374);
+  assert.equal((await call("GET", "/api/worker/wallet", undefined, welder.token)).balance, 408, "187 + (260 less 15%)");
+
+  // ---- customer wallet: profile, withdrawal
+  const prof = await call("GET", "/api/customer/profile", undefined, custTok);
+  assert.equal(prof.balance, 520);
+  assert.equal(prof.trips, 2);
+  assert.equal(prof.spent, 480);
+  assert.deepEqual(prof.transactions.map((t: any) => t.type), ["payment", "payment", "deposit", "deposit"]);
+  assert.equal((await call("POST", "/api/customer/withdraw", { amount: 600, provider: "MTN MoMo", phone: "0966555444" }, custTok)).http, 400, "more than the balance");
+  const cwd = await call("POST", "/api/customer/withdraw", { amount: 20, provider: "Airtel Money", phone: "0966555444" }, custTok);
+  assert.equal(cwd.balance, 500);
+  assert.equal(cwd.transactions[0].amount, -20);
 
   // ---- simulated withdrawal
   const wd = { amount: 100, provider: "MTN MoMo", phone: "0977123456" };
   assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, amount: 5 }, welder.token)).http, 400, "below minimum");
-  assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, amount: 400 }, welder.token)).http, 400, "more than the balance");
+  assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, amount: 500 }, welder.token)).http, 400, "more than the balance");
   assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, provider: "Cash" }, welder.token)).http, 400, "unknown provider");
   assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, phone: "12" }, welder.token)).http, 400, "bad number");
   assert.equal((await call("POST", "/api/worker/withdraw", wd, custTok)).http, 403, "customers cannot withdraw");
   const out = await call("POST", "/api/worker/withdraw", wd, welder.token);
   assert.equal(out.http, 200, JSON.stringify(out));
-  assert.equal(out.balance, 274);
+  assert.equal(out.balance, 308);
   assert.equal(out.total_withdrawn, 100);
   assert.match(out.reference, /^WD-/);
   assert.equal(out.transactions[0].type, "withdrawal");
   assert.equal(out.transactions[0].amount, -100);
-  assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, amount: 274.01 }, welder.token)).http, 400, "cannot overdraw");
-  assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, amount: 274 }, welder.token)).balance, 0, "can empty the wallet");
+  assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, amount: 308.01 }, welder.token)).http, 400, "cannot overdraw");
+  assert.equal((await call("POST", "/api/worker/withdraw", { ...wd, amount: 308 }, welder.token)).balance, 0, "can empty the wallet");
 
   // ---- new technician: next of kin is required, and the uploaded profile photo is what customers see
   const tech = await register("0966333222", "worker", "New Plumber");
@@ -242,9 +288,10 @@ export const done = (async () => {
   assert.equal((await call("POST", "/api/auth/admin-login", { email: "second@example.com", password: "another long password" })).http, 400);
 
   const ov = await call("GET", "/api/admin/overview", undefined, admin.token);
-  assert.equal(ov.stats.commission_earned, 66);
+  assert.equal(ov.stats.commission_earned, 72);
   assert.equal(ov.stats.jobs_paid, 2);
-  assert.equal(ov.stats.withdrawn, 374);
+  assert.equal(ov.stats.withdrawn, 408);
+  assert.equal(ov.stats.customer_balances, 500, "customer money held by QuickFix");
   console.log("All checks passed. Commission earned:", ov.stats.commission_earned);
 })().catch((e) => {
   console.error("FAIL", e);

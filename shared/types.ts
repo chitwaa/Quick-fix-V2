@@ -36,6 +36,8 @@ export interface User {
   seed_fp?: string;
   /** Set on admins created from the dashboard: the admin who added them. Only these can be removed there. */
   added_by?: string;
+  /** Customers: money held in their QuickFix account (simulated deposits). */
+  wallet_balance?: number;
 }
 
 export interface ChatMessage {
@@ -113,6 +115,9 @@ export interface Job {
   completed_at?: number;
   cancelled_at?: number;
   cancel_reason?: string;
+  /** Set when the technician changes the price after accepting (final_price holds the new price). */
+  price_reason?: string;
+  price_updated_at?: number;
   worker_start?: LatLng;
   rating?: number;
   review?: string;
@@ -169,6 +174,8 @@ export interface JobView {
   payment?: Payment;
   rating?: number;
   cancel_reason?: string;
+  price_reason?: string;
+  price_updated_at?: number;
   /** How many technicians can currently see this request (while searching). */
   notified?: number;
   /** Number of chat messages from the other party (the client compares it with what it has already seen). */
@@ -188,6 +195,26 @@ export interface OfferView {
   net_earnings: number;
   expires_at: number;
   customer_first_name: string;
+}
+
+export interface CustomerTx {
+  id: string;
+  user_id: string;
+  type: "deposit" | "withdrawal" | "payment";
+  amount: number;
+  balance_after: number;
+  job_id?: string;
+  description: string;
+  created_at: number;
+}
+
+export interface CustomerProfile {
+  user: { id: string; phone: string; full_name: string };
+  joined: number;
+  balance: number;
+  trips: number;
+  spent: number;
+  transactions: CustomerTx[];
 }
 
 export interface WalletSummary {

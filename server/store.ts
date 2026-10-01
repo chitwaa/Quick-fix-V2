@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import type { ChatMessage, Job, Payment, User, Worker, WalletTx } from "../shared/types";
+import type { ChatMessage, CustomerTx, Job, Payment, User, Worker, WalletTx } from "../shared/types";
 
 export interface DB {
   users: Record<string, User>;
@@ -8,6 +8,7 @@ export interface DB {
   jobs: Record<string, Job>;
   payments: Record<string, Payment>;
   walletTx: WalletTx[];
+  customerTx: CustomerTx[];
   messages: Record<string, ChatMessage[]>;
   settings: { commission_rate: number };
   /** Data-model version, see server/seed.ts. */
@@ -20,6 +21,7 @@ export const emptyDB = (): DB => ({
   jobs: {},
   payments: {},
   walletTx: [],
+  customerTx: [],
   messages: {},
   settings: { commission_rate: Number(process.env.COMMISSION_RATE ?? 0.15) },
   version: 0,
@@ -136,6 +138,7 @@ export async function loadDB(): Promise<DB> {
     ver = g.__qf_ver ?? 0;
   }
   db.messages ??= {};
+  db.customerTx ??= [];
   versions.set(db, ver);
   return db;
 }

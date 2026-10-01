@@ -1,5 +1,5 @@
-import type { JobView, LatLng, Skill } from "../../../shared/types";
-import { $, api, esc, fmtDist, fmtEta, getPosition, icon, logout, money, poll, requireRole, reverseGeocode, setSheet, stars, toast } from "../lib";
+import type { CustomerProfile, JobView, LatLng, Skill } from "../../../shared/types";
+import { $, api, confirmSignOut, countUp, esc, fmtDist, fmtEta, getPosition, icon, money, moneySheet, poll, requireRole, reverseGeocode, setSheet, toast } from "../lib";
 import { centerOn, fit, GlideMarker, makeMap, routeLine } from "../map";
 import { chatButton, chatReset, chatSync } from "../chat";
 
@@ -13,7 +13,9 @@ const sheet = $("#sheet");
 const menuBtn = $("#menuBtn");
 menuBtn.textContent = (user.full_name || "?")[0].toUpperCase();
 menuBtn.addEventListener("click", () => {
-  if (confirm(`Signed in as ${user.full_name} (${user.phone}).\n\nSign out?`)) logout();
+  // The avatar opens the profile; mid-job there is no profile tab, so go straight to sign-out.
+  if (view === "home" || view === "compose" || view === "profile") void showProfile();
+  else confirmSignOut(user.full_name);
 });
 
 let config: Config;
@@ -29,7 +31,8 @@ let renderKey = "";
 let startDist = 0;
 let stopPoll: (() => void) | null = null;
 let fitted = false;
-let view: "home" | "compose" | "job" = "home";
+let view: "home" | "compose" | "job" | "profile" = "home";
+let lastPriceAt = 0;
 
 const render = (html: string) => setSheet(sheet, html);
 
@@ -47,6 +50,15 @@ async function relocate(p: LatLng) {
   setAddress(await reverseGeocode(p));
 }
 
+const tabsHtml = (active: "book" | "profile") =>
+  `<div class="tabs" role="tablist"><button data-t="book" class="${active === "book" ? "on" : ""}">Book</button><button data-t="profile" class="${active === "profile" ? "on" : ""}">Profile</button></div>`;
+
+function bindTabs() {
+  sheet.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) =>
+    b.addEventListener("click", () => (b.dataset.t === "profile" ? void showProfile() : void showHome())),
+  );
+}
+
 const badge = (name: string, tone = "") => `<div class="icon-badge ${tone}">${icon(name)}</div>`;
 
 /* -------------------------------------------------------------- views */
@@ -62,7 +74,7 @@ async function showHome() {
   pin.marker.dragging?.enable();
 
   chatReset();
-  render(`
+  render(`${tabsHtml("book")}
     <div class="where">${icon("pin")}<div class="grow" style="min-width:0"><div class="small">Your location. Drag the pin to adjust.</div><div class="strong" id="addr">${esc(address)}</div></div></div>
     <div class="svc-strip" role="list">
       ${config.skills
@@ -72,7 +84,88 @@ async function showHome() {
   sheet.querySelectorAll<HTMLButtonElement>(".svc").forEach((b) =>
     b.addEventListener("click", () => showCompose(config.skills.find((s) => s.id === b.dataset.id)!)),
   );
+  bindTabs();
   centerOn(map, here);
+}
+
+/* ------------------------------------------------------------ profile */
+
+async function showProfile() {
+  view = "profile";
+  renderKey = "";
+  stopPoll?.();
+  stopPoll = null;
+  clearTracking();
+  render(`${tabsHtml("profile")}<div class="center"><div class="spinner"></div></div>`);
+  bindTabs();
+  let p: CustomerProfile;
+  try {
+    p = await api<CustomerProfile>("GET", "/customer/profile");
+  } catch (e) {
+    toast((e as Error).message, "error");
+    return;
+  }
+  if (view !== "profile") return;
+  const initials = (p.user.full_name || "?").split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
+  render(`${tabsHtml("profile")}<div class="stagger">
+    <div class="row prof-head"><div class="avatar-lg">${esc(initials)}</div>
+      <div class="grow"><h2>${esc(p.user.full_name)}</h2><div class="small muted">${esc(p.user.phone)}</div></div></div>
+    <div class="wallet-card"><div class="lbl">QuickFix balance</div><div class="bal" id="bal">${money(0)}</div>
+      <div class="wc-actions"><button class="solid" id="dep">Deposit</button><button id="wdr">Withdraw</button></div></div>
+    <div class="stats">
+      <div class="stat"><b>${p.trips}</b><span>Jobs</span></div>
+      <div class="stat"><b>${money(p.spent)}</b><span>Spent</span></div>
+      <div class="stat"><b>${new Date(p.joined).toLocaleDateString(undefined, { month: "short", year: "numeric" })}</b><span>Member since</span></div>
+    </div>
+    <div><div class="label" style="margin-bottom:2px">Activity</div>${
+      p.transactions.length
+        ? p.transactions
+            .slice(0, 12)
+            .map(
+              (t) => `<div class="tx"><div class="grow"><div class="strong">${t.type === "deposit" ? "Deposit" : t.type === "withdrawal" ? "Withdrawal" : "Payment"}</div>
+              <div class="small faint">${esc(t.description)}<br>${new Date(t.created_at).toLocaleString()}</div></div>
+              <div style="text-align:right"><div class="amt ${t.amount >= 0 ? "pos" : "neg"}">${t.amount >= 0 ? "+" : "-"}${money(Math.abs(t.amount))}</div></div></div>`,
+            )
+            .join("")
+        : `<p class="small faint mt-s">No activity yet. Deposit money to pay for jobs through QuickFix.</p>`
+    }</div>
+    <button class="btn btn-secondary" id="out">${icon("log-out")} Sign out</button></div>`);
+  bindTabs();
+  countUp($("#bal"), p.balance);
+  $("#dep").addEventListener("click", () => deposit(() => void showProfile()));
+  $("#wdr").addEventListener("click", () => {
+    if (p.balance < 10) return toast("You need at least K10 to withdraw", "error");
+    moneySheet({
+      title: "Withdraw",
+      sub: `Available <b class="num">${money(p.balance)}</b>. Minimum K10.`,
+      cta: "Withdraw",
+      phone: user.phone,
+      amount: p.balance,
+      max: p.balance,
+      onSubmit: async (amount, provider, phone) => {
+        const r = await api<{ reference: string }>("POST", "/customer/withdraw", { amount, provider, phone });
+        return `${money(amount)} sent to ${provider} (${r.reference}, simulated)`;
+      },
+      onDone: () => void showProfile(),
+    });
+  });
+  $("#out").addEventListener("click", () => confirmSignOut(user.full_name));
+}
+
+function deposit(onDone: () => void, amount?: number) {
+  moneySheet({
+    title: "Deposit",
+    sub: "Add money to your QuickFix balance from mobile money. You pay for jobs from this balance.",
+    cta: "Deposit",
+    phone: user.phone,
+    amount,
+    chips: [50, 100, 200, 500],
+    onSubmit: async (amt, provider, phone) => {
+      const r = await api<{ reference: string }>("POST", "/customer/deposit", { amount: amt, provider, phone });
+      return `${money(amt)} added from ${provider} (${r.reference}, simulated)`;
+    },
+    onDone,
+  });
 }
 
 async function showCompose(s: Skill) {
@@ -201,12 +294,12 @@ function renderJobSheet(j: JobView) {
     case "arrived":
       render(`${techCard(j)}
         <div class="eta-line"><div class="eta-big">Has arrived</div></div>
-        <p class="sub" style="margin:0">Meet them at your location.</p>${cancelBtn}`);
+        <p class="sub" style="margin:0">Meet them at your location.</p><div class="price-note" id="priceNote" hidden></div>${cancelBtn}`);
       break;
     case "in_progress":
       render(`${techCard(j)}
         <div class="eta-line"><div class="eta-big">Work in progress</div></div>
-        <p class="sub" style="margin:0">You'll pay once the job is done.</p>`);
+        <p class="sub" style="margin:0">You'll pay once the job is done.</p><div class="price-note" id="priceNote" hidden></div>`);
       break;
     case "completed":
       renderPayment(j);
@@ -235,6 +328,17 @@ function renderJobSheet(j: JobView) {
 
 function updateLive(j: JobView) {
   const w = j.worker;
+  const pn = document.getElementById("priceNote");
+  if (pn) {
+    if (j.price_reason && j.final_price) {
+      pn.hidden = false;
+      pn.innerHTML = `${icon("alert")}<div><b>Price updated to ${money(j.final_price)}</b> (was ${money(j.quoted_price)})<br><span>${esc(j.price_reason)}</span></div>`;
+    } else pn.hidden = true;
+  }
+  if (j.price_updated_at && j.price_updated_at !== lastPriceAt) {
+    if (lastPriceAt) toast(`Your technician updated the price to ${money(j.final_price ?? j.quoted_price)}`);
+    lastPriceAt = j.price_updated_at;
+  }
   const nf = document.getElementById("notified");
   if (nf && j.notified !== undefined) nf.textContent = `Sent to ${j.notified} technician${j.notified === 1 ? "" : "s"} nearby. First to accept gets the job.`;
   if (w && ["accepted", "arrived", "in_progress"].includes(j.status)) chatSync(j, w.name);
@@ -262,21 +366,31 @@ function updateLive(j: JobView) {
 
 /* payment + rating */
 
-function renderPayment(j: JobView) {
+async function renderPayment(j: JobView) {
   const total = j.final_price ?? j.quoted_price;
-  render(`
+  render(`<div class="center"><div class="spinner"></div></div>`);
+  let balance = 0;
+  try {
+    balance = (await api<CustomerProfile>("GET", "/customer/profile")).balance;
+  } catch (e) {
+    toast((e as Error).message, "error");
+  }
+  if (job?.id !== j.id || job.status !== "completed") return;
+  const short = Math.max(0, Math.round((total - balance) * 100) / 100);
+  render(`<div class="stagger">
     <div class="center">${badge("check", "green")}<h2>Job complete</h2>
     <p class="sub">${esc(j.worker?.name || "Your technician")} finished the ${esc(j.skill.name.toLowerCase())} job.</p></div>
     <div class="box row between"><span class="muted">Total to pay</span><span class="price-tag">${money(total)}</span></div>
-    <p class="small faint center" style="margin:12px 0">You pay QuickFix, and we pay your technician.</p>
-    <button class="btn btn-primary btn-lg" id="pay">Pay ${money(total)}</button>`);
-  $("#pay").addEventListener("click", () => void pay(j));
+    ${j.price_reason && j.final_price ? `<p class="small muted" style="margin:10px 2px 0">Price changed from ${money(j.quoted_price)}: ${esc(j.price_reason)}</p>` : ""}
+    <div class="row between small" style="margin:12px 2px"><span class="muted">Your QuickFix balance</span><b class="num" style="color:${short ? "var(--red)" : "var(--green)"}">${money(balance)}</b></div>
+    <button class="btn btn-primary btn-lg" id="pay">${short ? `Top up ${money(short)} to pay` : `Pay ${money(total)}`}</button></div>`);
+  $("#pay").addEventListener("click", () => (short ? deposit(() => void renderPayment(j), Math.ceil(short)) : void pay(j)));
 }
 
 async function pay(j: JobView) {
   const overlay = document.createElement("div");
   overlay.className = "overlay center-modal";
-  overlay.innerHTML = `<div class="modal-card"><div class="spinner"></div><h2>Processing payment</h2></div>`;
+  overlay.innerHTML = `<div class="modal-card pop"><div class="spinner"></div><h2>Processing payment</h2></div>`;
   document.body.appendChild(overlay);
   try {
     await new Promise((r) => setTimeout(r, 1600));

@@ -126,6 +126,8 @@ export function jobView(db: DB, job: Job, now: number, viewer: "customer" | "wor
     created_at: job.created_at,
     rating: job.rating,
     cancel_reason: job.cancel_reason,
+    price_reason: job.price_reason,
+    price_updated_at: job.price_updated_at,
     notified: job.status === "searching" ? eligibleWorkers(db, job, now).length : undefined,
     chat_count: (db.messages[job.id] ?? []).filter((m) => m.from !== viewer).length,
   };

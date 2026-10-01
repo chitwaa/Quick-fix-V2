@@ -1,5 +1,5 @@
 import type { JobView, LatLng, OfferView, WalletSummary, Worker } from "../../../shared/types";
-import { $, api, beep, esc, fmtDist, fmtEta, forgetPhoto, getPosition, haversineKm, hydratePhotos, icon, logout, money, photoToDataUrl, poll, requireRole, setSheet, toast } from "../lib";
+import { $, api, beep, confirmSignOut, countUp, esc, fmtDist, fmtEta, forgetPhoto, getPosition, haversineKm, hydratePhotos, icon, money, moneySheet, openSheet, photoToDataUrl, poll, requireRole, setSheet, toast } from "../lib";
 import { centerOn, fit, GlideMarker, keepInView, makeMap, routeLine } from "../map";
 import { chatButton, chatReset, chatSync } from "../chat";
 import { fetchRoute, NavSession, speakDistance, type NavState } from "../nav";
@@ -25,7 +25,12 @@ const walletPill = $("#walletPill");
 const menuBtn = $("#menuBtn");
 menuBtn.textContent = (user.full_name || "?")[0].toUpperCase();
 menuBtn.addEventListener("click", () => {
-  if (confirm(`Signed in as ${user.full_name} (${user.phone}).\n\nSign out?`)) logout();
+  // Avatar -> profile tab when idle; mid-job or before verification go straight to sign-out.
+  if (state?.worker?.verification_status === "verified" && !state.active_job) {
+    tab = "profile";
+    renderKey = "";
+    paintView();
+  } else confirmSignOut(user.full_name);
 });
 
 let map: L.Map;
@@ -336,7 +341,7 @@ async function viewEarnings() {
     if (renderKey !== `tab:earnings:${state.worker?.is_available}`) return;
     render(`${tabs()}
       <div class="center"><div class="label">Wallet balance</div>
-        <div class="balance" style="margin-top:6px">${money(wl.balance)}</div>
+        <div class="balance" id="walletBal" style="margin-top:6px">${money(0)}</div>
         <p class="small muted" style="margin:6px 0 14px">Held by QuickFix until you withdraw it.</p>
         <button class="btn btn-primary btn-lg" id="withdraw" ${wl.balance < 10 ? "disabled" : ""}>Withdraw</button></div>
       <div class="stats">
@@ -358,6 +363,7 @@ async function viewEarnings() {
           : `<p class="small faint center mt">No transactions yet. Complete your first job.</p>`
       }`);
     bindTabs();
+    countUp($("#walletBal"), wl.balance);
     document.getElementById("withdraw")?.addEventListener("click", () => openWithdraw(wl.balance));
   } catch (e) {
     toast((e as Error).message, "error");
@@ -366,48 +372,22 @@ async function viewEarnings() {
 
 /** Simulated payout to mobile money: the wallet is debited, no real money moves yet. */
 function openWithdraw(balance: number) {
-  let provider = "MTN MoMo";
-  const ov = document.createElement("div");
-  ov.className = "overlay center-modal";
-  ov.innerHTML = `<form class="wd-card">
-    <h2>Withdraw</h2>
-    <p class="small muted">Available <b class="num">${money(balance)}</b>. Minimum K10.</p>
-    <div class="field"><label for="wdAmount">Amount (K)</label><input id="wdAmount" type="number" inputmode="decimal" min="10" max="${balance}" step="0.01" value="${balance}" required></div>
-    <div class="providers" id="wdProviders">${["MTN MoMo", "Airtel Money", "Zamtel Kwacha"]
-      .map((p) => `<button type="button" class="${p === provider ? "on" : ""}" data-p="${p}">${p}</button>`)
-      .join("")}</div>
-    <div class="field"><label for="wdPhone">Mobile money number</label><input id="wdPhone" type="tel" inputmode="tel" value="${esc(user.phone)}" required></div>
-    <button class="btn btn-primary btn-lg" id="wdGo" type="submit">Withdraw</button>
-    <button class="link-btn block" id="wdCancel" type="button" style="margin-top:10px">Cancel</button></form>`;
-  document.body.appendChild(ov);
-  ov.addEventListener("click", (e) => e.target === ov && ov.remove());
-  ov.querySelector("#wdCancel")!.addEventListener("click", () => ov.remove());
-  ov.querySelectorAll<HTMLButtonElement>("#wdProviders button").forEach((b) =>
-    b.addEventListener("click", () => {
-      provider = b.dataset.p!;
-      ov.querySelectorAll("#wdProviders button").forEach((x) => x.classList.toggle("on", x === b));
-    }),
-  );
-  ov.querySelector("form")!.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const btn = ov.querySelector<HTMLButtonElement>("#wdGo")!;
-    btn.disabled = true;
-    btn.textContent = "Sending";
-    try {
-      const amount = Number($<HTMLInputElement>("#wdAmount", ov).value);
-      const phone = $<HTMLInputElement>("#wdPhone", ov).value;
-      await new Promise((r) => setTimeout(r, 1200));
+  moneySheet({
+    title: "Withdraw",
+    sub: `Available <b class="num">${money(balance)}</b>. Minimum K10.`,
+    cta: "Withdraw",
+    phone: user.phone,
+    amount: balance,
+    max: balance,
+    onSubmit: async (amount, provider, phone) => {
       const r = await api<{ reference: string }>("POST", "/worker/withdraw", { amount, provider, phone });
-      ov.remove();
-      toast(`${money(amount)} sent to ${provider} (${r.reference}, simulated)`, "success");
+      return `${money(amount)} sent to ${provider} (${r.reference}, simulated)`;
+    },
+    onDone: async () => {
       await refresh();
       renderKey = "";
       paintView();
-    } catch (ex) {
-      toast((ex as Error).message, "error");
-      btn.disabled = false;
-      btn.textContent = "Withdraw";
-    }
+    },
   });
 }
 
@@ -428,7 +408,7 @@ function viewProfile(w: ClientWorker) {
       <div class="label mt-s">Base area</div><div class="strong" style="margin-top:2px">${esc(w.base_district)}</div></div>
     <button class="btn btn-secondary mt" id="out">${icon("log-out")} Sign out</button>`);
   bindTabs();
-  $("#out").addEventListener("click", () => logout());
+  $("#out").addEventListener("click", () => confirmSignOut(user.full_name));
   $<HTMLInputElement>("#photoIn").addEventListener("change", async (e) => {
     const input = e.target as HTMLInputElement;
     const file = input.files?.[0];
@@ -454,14 +434,17 @@ function viewProfile(w: ClientWorker) {
 const navLink = (l: LatLng) => `https://www.google.com/maps/dir/?api=1&destination=${l.lat},${l.lng}`;
 
 function viewJob(job: JobView) {
-  const earn = job.quoted_price * (1 - job.commission_rate);
+  const cur = job.final_price ?? job.quoted_price;
+  const earn = cur * (1 - job.commission_rate);
   const cust = job.customer;
   const head = `<div class="tech"><span class="tile-ic">${icon(job.skill.icon)}</span>
     <div class="grow"><div class="strong">${esc(cust?.name || "Customer")}</div>
     <div class="small muted">${esc(job.skill.name)} · ${esc(job.address)}</div></div>
     <div class="tech-actions">${chatButton()}${cust ? `<a class="icon-btn" href="tel:${esc(cust.phone)}" aria-label="Call customer">${icon("phone")}</a>` : ""}</div></div>
     <p class="small mt-s" style="color:var(--ink-2)">${esc(job.description)}</p>`;
-  const price = `<div class="row between mt small"><span class="muted">You earn</span><span class="strong num" style="color:var(--green)">${money(earn)}</span></div>`;
+  const price = `<div class="box line row between mt"><div><div class="label">Job price</div><div class="strong num" style="font-size:1.35rem">${money(cur)}</div>
+      <div class="small muted">${job.price_reason ? `Was ${money(job.quoted_price)} · ${esc(job.price_reason)}` : `You earn <b class="num" style="color:var(--green)">${money(earn)}</b>`}</div></div>
+      ${job.status === "arrived" || job.status === "in_progress" ? `<button class="btn btn-secondary btn-sm" id="adjust" style="width:auto">Adjust price</button>` : ""}</div>`;
 
   if (job.status === "accepted") {
     render(`${head}
@@ -474,9 +457,7 @@ function viewJob(job: JobView) {
       <button class="btn btn-green btn-lg mt" id="start">Start job</button>`);
     $("#start").addEventListener("click", () => action(job, "start"));
   } else if (job.status === "in_progress") {
-    render(`${head}<div class="box line mt center"><div class="label">Job in progress</div><div class="eta-big mt-s" id="timer">00:00</div></div>
-      <div class="field mt"><label for="fp">Final price (K). Adjust only if the scope changed.</label>
-        <input id="fp" type="number" inputmode="decimal" min="1" value="${job.quoted_price}"></div>${price}
+    render(`${head}<div class="box line mt center"><div class="label">Job in progress</div><div class="eta-big mt-s" id="timer">00:00</div></div>${price}
       <button class="btn btn-green btn-lg mt" id="complete">Complete job</button>`);
     const t0 = Date.now();
     const tick = () => {
@@ -487,13 +468,57 @@ function viewJob(job: JobView) {
       setTimeout(tick, 1000);
     };
     tick();
-    $("#complete").addEventListener("click", () => action(job, "complete", { final_price: Number($<HTMLInputElement>("#fp").value) }));
+    $("#complete").addEventListener("click", () => action(job, "complete"));
   } else if (job.status === "completed") {
     render(`${head}<div class="center mt"><div class="spinner"></div><h2>Waiting for payment</h2>
       <p class="sub">${esc(cust?.name.split(" ")[0] || "The customer")} is paying <span class="num">${money(job.final_price ?? job.quoted_price)}</span>.</p></div>`);
   }
+  document.getElementById("adjust")?.addEventListener("click", () => openPriceSheet(job));
   chatSync(job, cust?.name || "Customer");
   syncJobMap(job);
+}
+
+const PRICE_REASONS = ["Extra materials", "More work than expected", "Less work than expected", "Call-out only"];
+
+/** Change the job price while working. The customer sees the new price and the reason straight away. */
+function openPriceSheet(job: JobView) {
+  const cur = job.final_price ?? job.quoted_price;
+  const max = Math.round(job.quoted_price * 3);
+  const { el, close } = openSheet(`<form>
+    <h2>Adjust price</h2>
+    <p class="small muted">The customer sees the new price and your reason right away. Allowed: K10 to K${max}.</p>
+    <div class="field"><label for="npPrice">New price (K)</label><input id="npPrice" type="number" inputmode="decimal" min="10" max="${max}" step="1" value="${cur}" required></div>
+    <div class="chips-row">${PRICE_REASONS.map((r) => `<button type="button" class="chip-btn">${r}</button>`).join("")}</div>
+    <div class="field"><label for="npWhy">Reason</label><input id="npWhy" maxlength="120" placeholder="Why is the price changing?" value="${esc(job.price_reason ?? "")}"></div>
+    <p class="small" id="npEarn" style="margin:2px 0 0"></p>
+    <button class="btn btn-primary btn-lg" id="npGo" type="submit">Update price</button>
+    <button class="link-btn block" id="npCancel" type="button" style="margin-top:10px">Cancel</button></form>`);
+  const price = $<HTMLInputElement>("#npPrice", el);
+  const why = $<HTMLInputElement>("#npWhy", el);
+  const paintEarn = () => {
+    const n = Number(price.value);
+    $("#npEarn", el).textContent = n > 0 ? `You'd earn ${money(n * (1 - job.commission_rate))} after the ${Math.round(job.commission_rate * 100)}% commission.` : "";
+  };
+  price.addEventListener("input", paintEarn);
+  paintEarn();
+  el.querySelectorAll<HTMLButtonElement>(".chip-btn").forEach((b) => b.addEventListener("click", () => (why.value = b.textContent!)));
+  el.querySelector("#npCancel")!.addEventListener("click", close);
+  el.querySelector("form")!.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $<HTMLButtonElement>("#npGo", el);
+    btn.disabled = true;
+    try {
+      await api("POST", `/worker/jobs/${job.id}/price`, { price: Number(price.value), reason: why.value });
+      close();
+      toast("Price updated. The customer can see it now.", "success");
+      await refresh();
+      renderKey = "";
+      paintView();
+    } catch (ex) {
+      toast((ex as Error).message, "error");
+      btn.disabled = false;
+    }
+  });
 }
 
 async function action(job: JobView, verb: "arrived" | "start" | "complete", body: object = {}) {
