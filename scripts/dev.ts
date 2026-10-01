@@ -37,7 +37,7 @@ http
       const headers: Record<string, string | undefined> = {};
       for (const [k, v] of Object.entries(req.headers)) headers[k] = Array.isArray(v) ? v[0] : v;
       const out = await handle({ method: req.method || "GET", path: url.pathname, query, body, headers });
-      res.writeHead(out.status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.writeHead(out.status, { "Content-Type": "application/json", "Cache-Control": "no-store", ...(out.headers ?? {}) });
       return void res.end(JSON.stringify(out.body));
     }
     let file = path.join(PUBLIC, decodeURIComponent(url.pathname));

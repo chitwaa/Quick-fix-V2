@@ -20,9 +20,18 @@ export const cfg = () => ({
   heartbeatMs: 90_000,
 });
 
-export const ACTIVE = ["accepted", "arrived", "in_progress"] as const;
+export const ACTIVE = ["negotiating", "accepted", "arrived", "in_progress"] as const;
 const isActive = (s: Job["status"]) => (ACTIVE as readonly string[]).includes(s);
 export const isOpen = (s: Job["status"]) => s === "searching" || isActive(s) || s === "completed";
+
+/** Technicians who are on a job (negotiating, travelling, working or waiting to be paid). */
+export function busyWorkerIds(db: DB): Set<string> {
+  return new Set(
+    Object.values(db.jobs)
+      .filter((j) => j.worker_id && (isActive(j.status) || j.status === "completed"))
+      .map((j) => j.worker_id as string),
+  );
+}
 
 export function activeJobFor(db: DB, workerId: string): Job | undefined {
   return Object.values(db.jobs).find((j) => j.worker_id === workerId && (isActive(j.status) || j.status === "completed"));
@@ -41,11 +50,7 @@ export const searchExpiresAt = (job: Job) => searchStart(job) + cfg().searchWind
  */
 export function eligibleWorkers(db: DB, job: Job, now: number): Worker[] {
   const c = cfg();
-  const busy = new Set(
-    Object.values(db.jobs)
-      .filter((j) => j.worker_id && (isActive(j.status) || j.status === "completed"))
-      .map((j) => j.worker_id as string),
-  );
+  const busy = busyWorkerIds(db);
   return Object.values(db.workers).filter(
     (w) =>
       w.verification_status === "verified" &&
@@ -64,8 +69,9 @@ export function eligibleWorkers(db: DB, job: Job, now: number): Worker[] {
 export const isEligible = (db: DB, job: Job, workerId: string, now: number) =>
   job.status === "searching" && now < searchExpiresAt(job) && eligibleWorkers(db, job, now).some((w) => w.user_id === workerId);
 
+/** The first technician to accept gets the job, but nobody travels yet: they discuss the problem and agree a price first. */
 export function acceptJob(db: DB, job: Job, workerId: string, start: LatLng | undefined, at: number) {
-  job.status = "accepted";
+  job.status = "negotiating";
   job.worker_id = workerId;
   job.accepted_at = at;
   job.worker_start = start ?? db.workers[workerId]?.location ?? job.location;
@@ -126,8 +132,8 @@ export function jobView(db: DB, job: Job, now: number, viewer: "customer" | "wor
     created_at: job.created_at,
     rating: job.rating,
     cancel_reason: job.cancel_reason,
-    price_reason: job.price_reason,
-    price_updated_at: job.price_updated_at,
+    proposal: job.proposal ? { price: job.proposal.price, by: job.proposal.by } : undefined,
+    agreed_price: job.agreed_price,
     notified: job.status === "searching" ? eligibleWorkers(db, job, now).length : undefined,
     chat_count: (db.messages[job.id] ?? []).filter((m) => m.from !== viewer).length,
   };
@@ -135,23 +141,23 @@ export function jobView(db: DB, job: Job, now: number, viewer: "customer" | "wor
   const wu = job.worker_id ? db.users[job.worker_id] : undefined;
   if (w && wu) {
     const pos = workerPosition(db, job);
-    const d = pos && job.status === "accepted" ? roadKm(pos, job.location) : 0;
+    const travelling = job.status === "accepted" || job.status === "negotiating";
+    const d = pos && travelling ? roadKm(pos, job.location) : 0;
     view.worker = {
       id: w.user_id,
       name: wu.full_name,
-      phone: wu.phone,
       rating: w.average_rating,
       jobs: w.total_jobs_completed,
       location: pos,
-      distance_km: round2(pos ? (job.status === "accepted" ? d : 0) : 0),
-      eta_sec: pos && job.status === "accepted" ? Math.round((d / cfg().driveKmh) * 3600) : 0,
+      distance_km: round2(pos && travelling ? d : 0),
+      eta_sec: pos && travelling ? Math.round((d / cfg().driveKmh) * 3600) : 0,
       initials: initials(wu.full_name),
       has_photo: w.docs.some((d) => d.type === "profilePhoto"),
     };
   }
   if (viewer !== "customer") {
     const cu = db.users[job.customer_id];
-    if (cu) view.customer = { name: cu.full_name, phone: cu.phone };
+    if (cu) view.customer = { name: cu.full_name };
   }
   if (job.payment_id) view.payment = db.payments[job.payment_id];
   return view;

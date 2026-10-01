@@ -1,7 +1,8 @@
-import { $, api, esc, logout, money, poll, requireRole, toast } from "../lib";
+import { $, api, esc, logout, money, poll, requireRole, toast, watchIdle } from "../lib";
 import { initReview, paintApplicants, type AppSummary } from "../review";
 
-requireRole("admin");
+const admin = requireRole("admin");
+watchIdle(() => false, () => admin.full_name);
 
 interface Overview {
   commission_rate: number;

@@ -22,5 +22,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     headers,
   });
   res.setHeader("Cache-Control", "no-store");
+  for (const [k, v] of Object.entries(out.headers ?? {})) res.setHeader(k, v);
   res.status(out.status).json(out.body);
 }

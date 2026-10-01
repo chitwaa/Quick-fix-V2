@@ -12,10 +12,10 @@ export function makeMap(el: HTMLElement, center: LatLng, zoom = 15): L.Map {
   return map;
 }
 
-export type PinKind = "customer" | "worker" | "me";
+export type PinKind = "customer" | "worker" | "me" | "tech" | "techfar";
 
 export function pinIcon(kind: PinKind): L.DivIcon {
-  const inner = kind === "worker" ? '<svg class="i" aria-hidden="true"><use href="icons.svg#wrench"/></svg>' : "";
+  const inner = kind === "worker" || kind === "tech" || kind === "techfar" ? '<svg class="i" aria-hidden="true"><use href="icons.svg#wrench"/></svg>' : "";
   return L.divIcon({
     className: "",
     html: `<div class="mk mk-${kind}"><span class="mk-ring"></span><span class="mk-dot">${inner}</span></div>`,
@@ -34,7 +34,7 @@ export class GlideMarker {
   private raf = 0;
 
   constructor(map: L.Map, p: LatLng, kind: PinKind, draggable = false) {
-    this.marker = L.marker(ll(p), { icon: pinIcon(kind), draggable, zIndexOffset: kind === "worker" ? 500 : 0 }).addTo(map);
+    this.marker = L.marker(ll(p), { icon: pinIcon(kind), draggable, zIndexOffset: kind === "worker" ? 500 : kind === "tech" || kind === "techfar" ? 200 : 0 }).addTo(map);
     this.from = this.to = p;
   }
 
@@ -64,7 +64,7 @@ export class GlideMarker {
 }
 
 export function routeLine(map: L.Map, a: LatLng, b: LatLng): L.Polyline {
-  return L.polyline([ll(a), ll(b)], { color: "#2563eb", weight: 4, opacity: 0.9, lineCap: "round", lineJoin: "round" }).addTo(map);
+  return L.polyline([ll(a), ll(b)], { color: "#2b8cf5", weight: 4, opacity: 0.9, lineCap: "round", lineJoin: "round" }).addTo(map);
 }
 
 export function fit(map: L.Map, pts: LatLng[], padBottom = 320) {

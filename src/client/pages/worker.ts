@@ -1,7 +1,8 @@
 import type { JobView, LatLng, OfferView, WalletSummary, Worker } from "../../../shared/types";
-import { $, api, beep, confirmSignOut, countUp, esc, fmtDist, fmtEta, forgetPhoto, getPosition, haversineKm, hydratePhotos, icon, money, moneySheet, openSheet, photoToDataUrl, poll, requireRole, setSheet, toast } from "../lib";
+import { $, api, beep, confirmSignOut, countUp, esc, fmtDist, fmtEta, forgetPhoto, getPosition, haversineKm, hydratePhotos, icon, money, moneySheet, openSheet, photoToDataUrl, poll, requireRole, setSheet, toast, watchIdle } from "../lib";
 import { centerOn, fit, GlideMarker, keepInView, makeMap, routeLine } from "../map";
 import { chatButton, chatReset, chatSync } from "../chat";
+import { bindNego, negoHtml, negoKey } from "../nego";
 import { fetchRoute, NavSession, speakDistance, type NavState } from "../nav";
 import { onVoiceChange, primeVoice, say, setVoiceEnabled, stopVoice, voiceBlocked, voiceEnabled, voiceSupported } from "../voice";
 
@@ -47,6 +48,7 @@ let offerTimer = 0;
 let heartbeat = 0;
 let lastJobId = "";
 let lastStatus = "";
+let lastNego = "";
 let startDist = 0;
 let fitted = false;
 let clockOffset = 0;
@@ -222,6 +224,7 @@ toggle.addEventListener("change", async () => {
   try {
     if (want) {
       const g = await getPosition();
+      if (!g.real) throw new Error("We can't see your location. Turn on location services for QuickFix, then try again.");
       myPos = g.pos;
       realGps = g.real;
       me.moveTo(myPos, 600);
@@ -259,11 +262,12 @@ function paintView() {
 
   if (key !== renderKey) {
     renderKey = key;
+    lastNego = "";
     if (!w) return viewApply();
     if (w.verification_status === "pending") return viewPending(w);
     if (w.verification_status === "rejected") return viewRejected(w);
     if (job) return viewJob(job);
-    if (key.startsWith("receipt")) return void viewReceipt();
+    if (key.startsWith("receipt")) return void viewEnded();
     if (tab === "earnings") return void viewEarnings();
     if (tab === "profile") return viewProfile(w);
     return viewWork(w);
@@ -434,19 +438,25 @@ function viewProfile(w: ClientWorker) {
 const navLink = (l: LatLng) => `https://www.google.com/maps/dir/?api=1&destination=${l.lat},${l.lng}`;
 
 function viewJob(job: JobView) {
-  const cur = job.final_price ?? job.quoted_price;
+  const cur = job.agreed_price ?? job.quoted_price;
   const earn = cur * (1 - job.commission_rate);
   const cust = job.customer;
+  const first = cust?.name.split(" ")[0] || "the customer";
   const head = `<div class="tech"><span class="tile-ic">${icon(job.skill.icon)}</span>
     <div class="grow"><div class="strong">${esc(cust?.name || "Customer")}</div>
     <div class="small muted">${esc(job.skill.name)} · ${esc(job.address)}</div></div>
-    <div class="tech-actions">${chatButton()}${cust ? `<a class="icon-btn" href="tel:${esc(cust.phone)}" aria-label="Call customer">${icon("phone")}</a>` : ""}</div></div>
+    <div class="tech-actions">${chatButton()}</div></div>
     <p class="small mt-s" style="color:var(--ink-2)">${esc(job.description)}</p>`;
-  const price = `<div class="box line row between mt"><div><div class="label">Job price</div><div class="strong num" style="font-size:1.35rem">${money(cur)}</div>
-      <div class="small muted">${job.price_reason ? `Was ${money(job.quoted_price)} · ${esc(job.price_reason)}` : `You earn <b class="num" style="color:var(--green)">${money(earn)}</b>`}</div></div>
-      ${job.status === "arrived" || job.status === "in_progress" ? `<button class="btn btn-secondary btn-sm" id="adjust" style="width:auto">Adjust price</button>` : ""}</div>`;
+  const price = `<div class="box line row between mt"><div><div class="label">Agreed price (locked)</div><div class="strong num" style="font-size:1.35rem">${money(cur)}</div></div>
+      <div style="text-align:right"><div class="label">You earn</div><div class="strong num" style="color:var(--green)">${money(earn)}</div></div></div>`;
 
-  if (job.status === "accepted") {
+  if (job.status === "negotiating") {
+    render(`<div class="stagger">${head}
+      <button class="btn btn-secondary mt" data-chat type="button">${icon("message")} Chat with ${esc(first)} about the problem</button>
+      <div class="nego" id="nego"></div>
+      <button class="link-btn block mt" id="release">Can't agree? Let this job go</button></div>`);
+    $("#release").addEventListener("click", () => confirmRelease(job));
+  } else if (job.status === "accepted") {
     render(`${head}
       <div class="eta-line"><div class="eta-big" id="eta">-</div><div class="small" id="dist"></div></div>${price}
       <a href="${navLink(job.location)}" target="_blank" rel="noopener" class="btn btn-secondary btn-lg mt">Open in Maps</a>
@@ -471,57 +481,50 @@ function viewJob(job: JobView) {
     $("#complete").addEventListener("click", () => action(job, "complete"));
   } else if (job.status === "completed") {
     render(`${head}<div class="center mt"><div class="spinner"></div><h2>Waiting for payment</h2>
-      <p class="sub">${esc(cust?.name.split(" ")[0] || "The customer")} is paying <span class="num">${money(job.final_price ?? job.quoted_price)}</span>.</p></div>`);
+      <p class="sub">${esc(first)} is paying <span class="num">${money(job.final_price ?? job.quoted_price)}</span>.</p></div>`);
   }
-  document.getElementById("adjust")?.addEventListener("click", () => openPriceSheet(job));
+  paintNego(job);
   chatSync(job, cust?.name || "Customer");
   syncJobMap(job);
 }
 
-const PRICE_REASONS = ["Extra materials", "More work than expected", "Less work than expected", "Call-out only"];
-
-/** Change the job price while working. The customer sees the new price and the reason straight away. */
-function openPriceSheet(job: JobView) {
-  const cur = job.final_price ?? job.quoted_price;
-  const max = Math.round(job.quoted_price * 3);
-  const { el, close } = openSheet(`<form>
-    <h2>Adjust price</h2>
-    <p class="small muted">The customer sees the new price and your reason right away. Allowed: K10 to K${max}.</p>
-    <div class="field"><label for="npPrice">New price (K)</label><input id="npPrice" type="number" inputmode="decimal" min="10" max="${max}" step="1" value="${cur}" required></div>
-    <div class="chips-row">${PRICE_REASONS.map((r) => `<button type="button" class="chip-btn">${r}</button>`).join("")}</div>
-    <div class="field"><label for="npWhy">Reason</label><input id="npWhy" maxlength="120" placeholder="Why is the price changing?" value="${esc(job.price_reason ?? "")}"></div>
-    <p class="small" id="npEarn" style="margin:2px 0 0"></p>
-    <button class="btn btn-primary btn-lg" id="npGo" type="submit">Update price</button>
-    <button class="link-btn block" id="npCancel" type="button" style="margin-top:10px">Cancel</button></form>`);
-  const price = $<HTMLInputElement>("#npPrice", el);
-  const why = $<HTMLInputElement>("#npWhy", el);
-  const paintEarn = () => {
-    const n = Number(price.value);
-    $("#npEarn", el).textContent = n > 0 ? `You'd earn ${money(n * (1 - job.commission_rate))} after the ${Math.round(job.commission_rate * 100)}% commission.` : "";
-  };
-  price.addEventListener("input", paintEarn);
-  paintEarn();
-  el.querySelectorAll<HTMLButtonElement>(".chip-btn").forEach((b) => b.addEventListener("click", () => (why.value = b.textContent!)));
-  el.querySelector("#npCancel")!.addEventListener("click", close);
-  el.querySelector("form")!.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const btn = $<HTMLButtonElement>("#npGo", el);
+/** The price discussion. Redrawn only when a proposal changes, so a half-typed price isn't wiped by the poll. */
+function paintNego(job: JobView) {
+  const el = document.getElementById("nego");
+  if (!el || job.status !== "negotiating") return;
+  const k = negoKey(job);
+  if (k === lastNego) return;
+  lastNego = k;
+  const first = job.customer?.name.split(" ")[0] || "The customer";
+  el.innerHTML = negoHtml(job, "worker", first) + (job.agreed_price !== undefined ? `<button class="btn btn-green btn-lg mt" id="depart">Confirm ${money(job.agreed_price)} and head over</button>` : "");
+  bindNego(el, job, (nj) => {
+    state.active_job = nj;
+    lastNego = "";
+    paintNego(nj);
+  });
+  document.getElementById("depart")?.addEventListener("click", () => {
+    const btn = document.getElementById("depart") as HTMLButtonElement;
     btn.disabled = true;
-    try {
-      await api("POST", `/worker/jobs/${job.id}/price`, { price: Number(price.value), reason: why.value });
-      close();
-      toast("Price updated. The customer can see it now.", "success");
-      await refresh();
-      renderKey = "";
-      paintView();
-    } catch (ex) {
-      toast((ex as Error).message, "error");
-      btn.disabled = false;
-    }
+    void action(job, "depart", { location: myPos });
   });
 }
 
-async function action(job: JobView, verb: "arrived" | "start" | "complete", body: object = {}) {
+function confirmRelease(job: JobView) {
+  const { el, close } = openSheet(
+    `<div class="so-ic">${icon("x")}</div><h2>Let this job go?</h2>
+    <p class="small muted" style="margin:4px 0 18px">${esc(job.customer?.name.split(" ")[0] || "The customer")} will be offered to other technicians. You won't see this job again.</p>
+    <button class="btn btn-danger btn-lg" id="rlYes">Let it go</button>
+    <button class="btn btn-secondary btn-lg" id="rlNo" style="margin-top:10px">Keep talking</button>`,
+    "signout",
+  );
+  el.querySelector("#rlNo")!.addEventListener("click", close);
+  el.querySelector("#rlYes")!.addEventListener("click", async () => {
+    close();
+    await action(job, "release");
+  });
+}
+
+async function action(job: JobView, verb: "arrived" | "start" | "complete" | "depart" | "release", body: object = {}) {
   try {
     await api("POST", `/worker/jobs/${job.id}/${verb}`, body);
     await refresh();
@@ -548,6 +551,7 @@ function liveUpdate() {
   const job = state.active_job;
   if (!job) return;
   chatSync(job, job.customer?.name || "Customer");
+  paintNego(job);
   if (!nav) line?.setLatLngs([[myPos.lat, myPos.lng], [job.location.lat, job.location.lng]]);
   if (job.status === "accepted" && job.worker) {
     const eta = document.getElementById("eta");
@@ -567,30 +571,43 @@ function clearJobMap() {
   stopNavigation();
 }
 
-async function viewReceipt() {
+function backToWork() {
+  lastStatus = "done";
+  renderKey = "";
+  paintView();
+}
+
+/** The job is no longer active: show the receipt, or why it ended. Always ends on a screen with a way out. */
+async function viewEnded() {
   render(`<div class="center"><div class="spinner"></div></div>`);
   try {
     const { job } = await api<{ job: JobView }>("GET", `/jobs/${lastJobId}`);
     const p = job.payment;
-    if (!p) return;
-    render(`<div class="center">${badge("check", "green")}<h2>Job paid</h2>
-      <p class="sub">${esc(job.customer?.name || "Customer")} · Paid through QuickFix</p></div>
-      <div class="earn"><div class="small muted">Added to your wallet</div>
-        <div class="big">+${money(p.worker_payout_amount)}</div></div>
-      <div class="split">
-        <div class="row between"><span class="muted">Job total</span><span class="num">${money(p.total_amount)}</span></div>
-        <div class="row between"><span class="muted">QuickFix commission (${Math.round(job.commission_rate * 100)}%)</span><span class="num">-${money(p.commission_amount)}</span></div>
-        <div class="row between strong"><span>Your earnings</span><span class="num">${money(p.worker_payout_amount)}</span></div>
-      </div>
-      <button class="btn btn-primary btn-lg mt" id="next">Back to work</button>`);
-    void say(`Job paid. ${spokenMoney(p.worker_payout_amount)} has been added to your wallet.`);
-    $("#next").addEventListener("click", () => {
-      lastStatus = "done";
-      renderKey = "";
-      paintView();
-    });
-  } catch (e) {
-    toast((e as Error).message, "error");
+    if (job.status === "paid" && p) {
+      render(`<div class="center">${badge("check", "green")}<h2>Job paid</h2>
+        <p class="sub">${esc(job.customer?.name || "Customer")} · Paid through QuickFix</p></div>
+        <div class="earn"><div class="small muted">Added to your wallet</div>
+          <div class="big">+${money(p.worker_payout_amount)}</div></div>
+        <div class="split">
+          <div class="row between"><span class="muted">Agreed price</span><span class="num">${money(p.total_amount)}</span></div>
+          <div class="row between"><span class="muted">QuickFix commission (${Math.round(job.commission_rate * 100)}%)</span><span class="num">-${money(p.commission_amount)}</span></div>
+          <div class="row between strong"><span>Your earnings</span><span class="num">${money(p.worker_payout_amount)}</span></div>
+        </div>
+        <button class="btn btn-primary btn-lg mt" id="next">Back to work</button>`);
+      void say(`Job paid. ${spokenMoney(p.worker_payout_amount)} has been added to your wallet.`);
+      $("#next").addEventListener("click", backToWork);
+    } else if (job.status === "cancelled") {
+      render(`<div class="center">${badge("x", "red")}<h2>Job cancelled</h2>
+        <p class="sub">${esc(job.customer?.name.split(" ")[0] || "The customer")} cancelled this request.${job.cancel_reason ? ` ${esc(job.cancel_reason)}` : ""} You're free to take another job.</p>
+        <button class="btn btn-primary btn-lg" id="next">Back to work</button></div>`);
+      void say("The customer cancelled this job.", { interrupt: true });
+      $("#next").addEventListener("click", backToWork);
+    } else {
+      backToWork();
+      if (job.status === "searching") toast("You let that job go. It's been offered to other technicians.");
+    }
+  } catch {
+    backToWork();
   }
 }
 
@@ -641,9 +658,9 @@ function showOffer(o: OfferView) {
     try {
       await api("POST", `/worker/jobs/${o.job_id}/accept`, { location: myPos });
       void say("Welcome to Quick Fix.", { interrupt: true });
-      void say(`Job accepted. ${o.skill.name.toLowerCase()} for ${o.customer_first_name}, ${speakDistance(o.distance_km * 1000)} away.`);
+      void say(`Job accepted. ${o.skill.name.toLowerCase()} for ${o.customer_first_name}, ${speakDistance(o.distance_km * 1000)} away. Talk to them about the problem and agree a price before you head over.`);
       close();
-      toast("Job accepted. Your location is now shared with the customer.", "success");
+      toast("Job accepted. Discuss the problem and agree a price.", "success");
       await refresh();
     } catch (e) {
       close();
@@ -700,6 +717,7 @@ async function boot() {
   realGps = g.real;
   me.moveTo(myPos, 1);
   centerOn(map, myPos);
+  watchIdle(() => !!state?.worker?.is_available || !!state?.active_job, () => user.full_name);
   startHeartbeat();
   poll(refresh, 3000);
   watchGps();

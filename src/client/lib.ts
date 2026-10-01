@@ -39,6 +39,24 @@ export function getUser(): SessionUser | null {
   return raw && read(TOKEN) ? (JSON.parse(raw) as SessionUser) : null;
 }
 
+/* ---- session activity: the server ends idle sessions, and keeps active ones alive ---- */
+
+let lastActive = Date.now();
+let busyFn: () => boolean = () => false;
+/** Taps and key presses in the last 10 minutes count as "using the app". */
+const recentlyActive = () => Date.now() - lastActive < 10 * 60_000;
+for (const ev of ["pointerdown", "keydown", "touchstart", "wheel"]) addEventListener(ev, () => (lastActive = Date.now()), { passive: true });
+
+function refreshToken(token: string) {
+  for (const s of [sessionStorage, localStorage]) {
+    try {
+      s.setItem(TOKEN, token);
+    } catch {
+      /* storage unavailable */
+    }
+  }
+}
+
 export function logout(to = "index.html") {
   for (const s of [sessionStorage, localStorage]) {
     try {
@@ -64,16 +82,23 @@ export async function api<T = any>(method: "GET" | "POST", path: string, body?: 
   const token = read(TOKEN);
   const res = await fetch(`/api${path}`, {
     method,
-    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      // Tells the server the person is really there, so it renews the session instead of letting it lapse.
+      ...(recentlyActive() || busyFn() ? { "x-activity": "1" } : {}),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  const fresh = res.headers.get("x-session-token");
+  if (fresh) refreshToken(fresh);
   let json: any = {};
   try {
     json = await res.json();
   } catch {
     /* non-json */
   }
-  if (res.status === 401 && token) logout(`login.html?role=${getUser()?.role ?? "customer"}`);
+  if (res.status === 401 && token) logout(`login.html?role=${getUser()?.role ?? "customer"}&expired=1`);
   if (!res.ok) throw new Error(json.error || `Request failed (${res.status})`);
   return json as T;
 }
@@ -112,11 +137,33 @@ export function toast(msg: string, kind: "info" | "error" | "success" = "info") 
   toastTimer = window.setTimeout(() => t!.classList.remove("show"), 3800);
 }
 
+/** Development only: on localhost, ?fakeloc=lat,lng stands in for the device location so the app can be tried on a laptop. */
+function fakeLoc(): LatLng | null {
+  if (location.hostname !== "localhost") return null;
+  try {
+    const q = new URLSearchParams(location.search).get("fakeloc");
+    if (q) sessionStorage.setItem("qf_fakeloc", q);
+    const [lat, lng] = (sessionStorage.getItem("qf_fakeloc") || "").split(",").map(Number);
+    return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Follows the device's real position. Returns a stop function. */
+export function watchDevicePosition(cb: (p: LatLng) => void): () => void {
+  if (fakeLoc() || !("geolocation" in navigator)) return () => undefined;
+  const id = navigator.geolocation.watchPosition((p) => cb({ lat: p.coords.latitude, lng: p.coords.longitude }), () => undefined, { enableHighAccuracy: true, maximumAge: 5000 });
+  return () => navigator.geolocation.clearWatch(id);
+}
+
 export async function getPosition(): Promise<{ pos: LatLng; real: boolean }> {
   const fallback = () => ({
     pos: { lat: LUSAKA.lat + (Math.random() - 0.5) * 0.01, lng: LUSAKA.lng + (Math.random() - 0.5) * 0.01 },
     real: false,
   });
+  const fake = fakeLoc();
+  if (fake) return { pos: fake, real: true };
   if (!("geolocation" in navigator)) return fallback();
   return new Promise((resolve) => {
     navigator.geolocation.getCurrentPosition(
@@ -355,6 +402,15 @@ export function countUp(el: HTMLElement, to: number, ms = 800) {
   requestAnimationFrame(step);
 }
 
+/** Full-screen goodbye: the wrench spins in, a bar fills, then we leave. */
+function goodbye(message: string, to?: string) {
+  const bye = document.createElement("div");
+  bye.className = "goodbye";
+  bye.innerHTML = `<span class="logo-mark">${icon("wrench")}</span><h2>${esc(message)}</h2><div class="bye-bar"><i></i></div>`;
+  document.body.appendChild(bye);
+  setTimeout(() => logout(to), matchMedia("(prefers-reduced-motion: reduce)").matches ? 300 : 1500);
+}
+
 /** Sign-out: a confirmation sheet, then a short goodbye animation before leaving. */
 export function confirmSignOut(name: string) {
   if (document.getElementById("signoutSheet")) return;
@@ -368,11 +424,55 @@ export function confirmSignOut(name: string) {
   );
   el.parentElement!.id = "signoutSheet";
   el.querySelector("#soNo")!.addEventListener("click", close);
-  el.querySelector("#soYes")!.addEventListener("click", () => {
-    const bye = document.createElement("div");
-    bye.className = "goodbye";
-    bye.innerHTML = `<span class="logo-mark">${icon("wrench")}</span><h2>See you soon, ${esc(first)}</h2><div class="bye-bar"><i></i></div>`;
-    document.body.appendChild(bye);
-    setTimeout(() => logout(), matchMedia("(prefers-reduced-motion: reduce)").matches ? 300 : 1500);
-  });
+  el.querySelector("#soYes")!.addEventListener("click", () => goodbye(`See you soon, ${first}`));
+}
+
+const IDLE_WARN_AFTER = 15 * 60_000;
+const IDLE_GRACE = 60_000;
+
+/**
+ * Signs the person out after 15 minutes without touching the app (with a 60 s "still there?" warning first).
+ * `busy` exempts people who are working: a technician who is online or on a job, a customer with a live request.
+ */
+export function watchIdle(busy: () => boolean, name: () => string) {
+  busyFn = busy;
+  let warning = false;
+  const leave = () => goodbye("Signed out for your security", "login.html?expired=1");
+  const warn = () => {
+    warning = true;
+    let left = IDLE_GRACE / 1000;
+    const { el, close } = openSheet(
+      `<div class="so-ic">${icon("clock")}</div><h2>Still there, ${esc((name() || "").split(" ")[0] || "friend")}?</h2>
+      <p class="small muted" style="margin:4px 0 18px">For your security we'll sign you out in <b id="idleLeft">${left}</b> seconds because there's been no activity.</p>
+      <button class="btn btn-primary btn-lg" id="idleStay">I'm still here</button>`,
+      "signout",
+    );
+    const timer = setInterval(() => {
+      left--;
+      const n = el.querySelector("#idleLeft");
+      if (n) n.textContent = String(Math.max(0, left));
+      if (left <= 0) {
+        clearInterval(timer);
+        leave();
+      }
+    }, 1000);
+    el.querySelector("#idleStay")!.addEventListener("click", () => {
+      clearInterval(timer);
+      lastActive = Date.now();
+      warning = false;
+      close();
+      void api("GET", "/me").catch(() => undefined); // renews the session straight away
+    });
+  };
+  const check = () => {
+    if (busy()) {
+      lastActive = Date.now();
+      return;
+    }
+    const idle = Date.now() - lastActive;
+    if (idle > IDLE_WARN_AFTER + IDLE_GRACE) leave(); // the device slept through the warning
+    else if (idle > IDLE_WARN_AFTER && !warning) warn();
+  };
+  setInterval(check, 5000);
+  document.addEventListener("visibilitychange", () => !document.hidden && check());
 }

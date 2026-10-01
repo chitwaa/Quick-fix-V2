@@ -1,11 +1,19 @@
 import type { CustomerProfile, JobView, LatLng, Skill } from "../../../shared/types";
-import { $, api, confirmSignOut, countUp, esc, fmtDist, fmtEta, getPosition, icon, money, moneySheet, poll, requireRole, reverseGeocode, setSheet, toast } from "../lib";
-import { centerOn, fit, GlideMarker, makeMap, routeLine } from "../map";
+import { $, api, confirmSignOut, countUp, esc, fmtDist, fmtEta, getPosition, haversineKm, icon, money, moneySheet, openSheet, poll, requireRole, reverseGeocode, setSheet, toast, watchDevicePosition, watchIdle } from "../lib";
+import { centerOn, fit, GlideMarker, makeMap, routeLine, type PinKind } from "../map";
 import { chatButton, chatReset, chatSync } from "../chat";
+import { bindNego, negoHtml, negoKey } from "../nego";
 
 interface Config {
   commission_rate: number;
   skills: Skill[];
+}
+
+interface NearbyTech {
+  id: string;
+  lat: number;
+  lng: number;
+  in_range: boolean;
 }
 
 const user = requireRole("customer");
@@ -20,35 +28,122 @@ menuBtn.addEventListener("click", () => {
 
 let config: Config;
 let map: L.Map;
-let pin: GlideMarker;
+let pin: GlideMarker | null = null;
 let workerMarker: GlideMarker | null = null;
 let line: L.Polyline | null = null;
+/** The device's real location. Customers can't move it: the technician comes to where the phone is. */
 let here: LatLng = { lat: -15.4167, lng: 28.2833 };
+let located = false;
 let address = "Locating you";
 let skill: Skill | null = null;
 let job: JobView | null = null;
 let renderKey = "";
-let startDist = 0;
+let lastNego = "";
+let lastStatus = "";
 let stopPoll: (() => void) | null = null;
+let stopNearby: (() => void) | null = null;
 let fitted = false;
 let view: "home" | "compose" | "job" | "profile" = "home";
-let lastPriceAt = 0;
+const techMarkers = new Map<string, { m: GlideMarker; kind: PinKind }>();
 
 const render = (html: string) => setSheet(sheet, html);
 
-/* ------------------------------------------------------------ helpers */
+/* ------------------------------------------------------------ location */
 
 function setAddress(text: string) {
   address = text;
-  const el = document.getElementById("addr");
-  if (el) el.textContent = text;
+  document.querySelectorAll("#addr").forEach((el) => (el.textContent = text));
 }
 
 async function relocate(p: LatLng) {
-  here = p;
   setAddress("Finding address");
   setAddress(await reverseGeocode(p));
 }
+
+function ensurePin(p: LatLng) {
+  if (!pin) pin = new GlideMarker(map, p, "customer", false);
+  else pin.moveTo(p, 600);
+}
+
+/** Asks the device for its position. Without it nothing can be requested, so the home screen explains why. */
+async function acquireLocation(): Promise<boolean> {
+  const g = await getPosition();
+  if (!g.real) return false;
+  here = g.pos;
+  located = true;
+  ensurePin(here);
+  centerOn(map, here);
+  void relocate(here);
+  return true;
+}
+
+function followDevice() {
+  let lastGeocoded = here;
+  watchDevicePosition((p) => {
+    here = p;
+    located = true;
+    if (view === "job") return; // the job keeps the spot it was requested from
+    ensurePin(p);
+    if (haversineKm(p, lastGeocoded) * 1000 > 40) {
+      lastGeocoded = p;
+      void relocate(p);
+    }
+  });
+}
+
+/* ------------------------------------------------- technicians on the map */
+
+function clearTechs() {
+  techMarkers.forEach(({ m }) => m.remove());
+  techMarkers.clear();
+}
+
+function paintTechs(list: NearbyTech[]) {
+  const seen = new Set<string>();
+  for (const t of list) {
+    seen.add(t.id);
+    const kind: PinKind = t.in_range ? "tech" : "techfar";
+    const cur = techMarkers.get(t.id);
+    if (cur && cur.kind === kind) cur.m.moveTo(t, 1500);
+    else {
+      cur?.m.remove();
+      techMarkers.set(t.id, { m: new GlideMarker(map, t, kind), kind });
+    }
+  }
+  for (const [id, { m }] of techMarkers) {
+    if (!seen.has(id)) {
+      m.remove();
+      techMarkers.delete(id);
+    }
+  }
+}
+
+function onlineText(count: number, forSkill?: Skill | null) {
+  const what = forSkill ? `${forSkill.name.toLowerCase()}${count === 1 ? "" : "s"}` : `technician${count === 1 ? "" : "s"}`;
+  return count ? `<span class="live-dot"></span>${count} ${what} online near you` : `No ${forSkill ? forSkill.name.toLowerCase() + "s" : "technicians"} online right now`;
+}
+
+/** Shows the online, free technicians on the map and keeps the "N online" line fresh. */
+function startNearby() {
+  stopNearby?.();
+  if (!located) return;
+  stopNearby = poll(async () => {
+    if (!located) return;
+    const s = view === "compose" || view === "job" ? skill : null;
+    const r = await api<{ count: number; technicians: NearbyTech[] }>("GET", `/nearby?lat=${here.lat}&lng=${here.lng}${s ? `&skill_id=${s.id}` : ""}`);
+    paintTechs(r.technicians);
+    const el = document.getElementById("onlineNow");
+    if (el) el.innerHTML = onlineText(r.count, s);
+  }, 5000);
+}
+
+function stopTechs() {
+  stopNearby?.();
+  stopNearby = null;
+  clearTechs();
+}
+
+/* ------------------------------------------------------------ helpers */
 
 const tabsHtml = (active: "book" | "profile") =>
   `<div class="tabs" role="tablist"><button data-t="book" class="${active === "book" ? "on" : ""}">Book</button><button data-t="profile" class="${active === "profile" ? "on" : ""}">Profile</button></div>`;
@@ -66,26 +161,49 @@ const badge = (name: string, tone = "") => `<div class="icon-badge ${tone}">${ic
 async function showHome() {
   view = "home";
   job = null;
+  skill = null;
   renderKey = "";
   fitted = false;
   stopPoll?.();
   stopPoll = null;
   clearTracking();
-  pin.marker.dragging?.enable();
-
   chatReset();
+
+  if (!located) {
+    render(`${tabsHtml("book")}<div class="center stagger">${badge("pin", "amber")}<h2>Turn on location</h2>
+      <p class="sub">QuickFix uses your phone's location to find technicians near you and tell them where to come. Allow location access, then try again.</p>
+      <button class="btn btn-primary btn-lg" id="retryLoc">Try again</button></div>`);
+    bindTabs();
+    $("#retryLoc").addEventListener("click", async () => {
+      const btn = $<HTMLButtonElement>("#retryLoc");
+      btn.disabled = true;
+      btn.textContent = "Looking for you";
+      if (await acquireLocation()) {
+        followDevice();
+        void showHome();
+      } else {
+        btn.disabled = false;
+        btn.textContent = "Try again";
+        toast("We still can't see your location. Check your browser or phone settings.", "error");
+      }
+    });
+    return;
+  }
+
   render(`${tabsHtml("book")}
-    <div class="where">${icon("pin")}<div class="grow" style="min-width:0"><div class="small">Your location. Drag the pin to adjust.</div><div class="strong" id="addr">${esc(address)}</div></div></div>
+    <div class="where">${icon("pin")}<div class="grow" style="min-width:0"><div class="small">Your location</div><div class="strong" id="addr">${esc(address)}</div></div></div>
     <div class="svc-strip" role="list">
       ${config.skills
         .map((s) => `<button class="svc" role="listitem" data-id="${s.id}" aria-label="${esc(s.name)}"><span class="ic">${icon(s.icon)}</span><span class="nm">${esc(s.name)}</span></button>`)
         .join("")}
-    </div>`);
+    </div>
+    <div class="online-now" id="onlineNow"></div>`);
   sheet.querySelectorAll<HTMLButtonElement>(".svc").forEach((b) =>
     b.addEventListener("click", () => showCompose(config.skills.find((s) => s.id === b.dataset.id)!)),
   );
   bindTabs();
   centerOn(map, here);
+  startNearby();
 }
 
 /* ------------------------------------------------------------ profile */
@@ -95,6 +213,7 @@ async function showProfile() {
   renderKey = "";
   stopPoll?.();
   stopPoll = null;
+  stopTechs();
   clearTracking();
   render(`${tabsHtml("profile")}<div class="center"><div class="spinner"></div></div>`);
   bindTabs();
@@ -174,28 +293,22 @@ async function showCompose(s: Skill) {
   render(`
     <div class="row">
       <button class="icon-btn" id="back" aria-label="Back" style="border:0;background:var(--surface-2);border-radius:50%;width:42px;height:42px">${icon("arrow-left")}</button>
-      <div class="grow"><h2>${esc(s.name)}</h2><div class="small muted" id="nearby">Checking nearby</div></div>
-      <div class="price-tag">${money(s.base_price)}</div>
+      <div class="grow"><h2>${esc(s.name)}</h2><div class="small" id="onlineNow"></div></div>
+      <div style="text-align:right"><div class="price-tag">${money(s.base_price)}</div><div class="small faint">starting price</div></div>
     </div>
     <div class="field mt"><textarea id="desc" rows="2" maxlength="300" aria-label="What's the problem?" placeholder="What's the problem? e.g. Gate hinge is broken"></textarea></div>
     <div class="where" style="padding-bottom:6px">${icon("pin")}<div class="strong" id="addr">${esc(address)}</div></div>
+    <p class="small muted" style="margin:0 2px 10px">You and the technician discuss the job and agree the final price after they accept.</p>
     <button class="btn btn-primary btn-lg" id="go">Request ${esc(s.name.toLowerCase())}</button>`);
   centerOn(map, here, map.getZoom());
   $("#back").addEventListener("click", () => void showHome());
   $("#go").addEventListener("click", () => void requestJob());
   $<HTMLTextAreaElement>("#desc").focus({ preventScroll: true });
-  try {
-    const n = await api<{ count: number }>("GET", `/nearby?skill_id=${s.id}`);
-    const el = document.getElementById("nearby");
-    if (el) {
-      el.textContent = n.count ? `${n.count} online near you` : "No one online right now";
-    }
-  } catch {
-    /* ignore */
-  }
+  startNearby();
 }
 
 async function requestJob() {
+  if (!located) return toast("Turn on location so we know where to send the technician", "error");
   const desc = $<HTMLTextAreaElement>("#desc").value.trim();
   if (desc.length < 3) return toast("Tell the technician what needs fixing", "error");
   const btn = $<HTMLButtonElement>("#go");
@@ -224,10 +337,12 @@ function clearTracking() {
 function trackJob(j: JobView) {
   view = "job";
   job = j;
+  skill = j.skill;
   renderKey = "";
+  lastNego = "";
+  lastStatus = "";
   fitted = false;
-  pin.marker.dragging?.disable();
-  pin.moveTo(j.location, 300);
+  ensurePin(j.location);
   stopPoll?.();
   const id = j.id;
   stopPoll = poll(async () => {
@@ -243,7 +358,11 @@ function renderJob() {
   const j = job!;
   const key = j.status;
   if (key !== renderKey) {
+    // The technician let go because they couldn't agree a price: the request is back out to the others.
+    if (lastStatus === "negotiating" && j.status === "searching") toast("Your technician couldn't take the job. Finding someone else.", "info");
+    lastStatus = j.status;
     renderKey = key;
+    lastNego = "";
     renderJobSheet(j);
   }
   updateLive(j);
@@ -255,8 +374,33 @@ function techCard(j: JobView) {
       <div class="avatar-lg"${w.has_photo ? ` data-photo="${esc(w.id)}"` : ""}>${esc(w.initials)}</div>
       <div class="grow"><div class="strong">${esc(w.name)}</div>
         <div class="small muted">${w.rating ? `${w.rating.toFixed(1)} ★ · ` : ""}${esc(j.skill.name)}</div></div>
-      <div class="tech-actions">${chatButton()}<a class="icon-btn" href="tel:${esc(w.phone)}" aria-label="Call technician">${icon("phone")}</a></div>
+      <div class="tech-actions">${chatButton()}</div>
     </div>`;
+}
+
+const agreedRow = (j: JobView) =>
+  j.agreed_price !== undefined ? `<div class="row between small" style="margin-top:10px"><span class="muted">Agreed price</span><b class="num">${money(j.agreed_price)}</b></div>` : "";
+
+function confirmCancel(j: JobView) {
+  const { el, close } = openSheet(
+    `<div class="so-ic">${icon("x")}</div><h2>Cancel this request?</h2>
+    <p class="small muted" style="margin:4px 0 18px">${j.worker ? `${esc(j.worker.name.split(" ")[0])} will be told you cancelled.` : "We'll stop looking for a technician."}</p>
+    <button class="btn btn-danger btn-lg" id="ccYes">Yes, cancel</button>
+    <button class="btn btn-secondary btn-lg" id="ccNo" style="margin-top:10px">Keep my request</button>`,
+    "signout",
+  );
+  el.querySelector("#ccNo")!.addEventListener("click", close);
+  el.querySelector("#ccYes")!.addEventListener("click", async () => {
+    try {
+      await api("POST", `/jobs/${j.id}/cancel`, {});
+      close();
+      toast("Request cancelled");
+      stopPoll?.();
+      void showHome();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
+  });
 }
 
 function renderJobSheet(j: JobView) {
@@ -272,7 +416,7 @@ function renderJobSheet(j: JobView) {
       break;
     case "unmatched":
       render(`<div class="center">${badge("alert", "amber")}<h2>No technician available</h2>
-        <p class="sub">Everyone nearby is busy right now. Try again in a moment.</p>
+        <p class="sub">Nobody nearby could take it right now. Try again in a moment.</p>
         <button class="btn btn-primary btn-lg" id="retry">Search again</button>
         <button class="link-btn block mt" id="cancel">Cancel request</button></div>`);
       $("#retry").addEventListener("click", async () => {
@@ -286,23 +430,30 @@ function renderJobSheet(j: JobView) {
         }
       });
       break;
+    case "negotiating":
+      render(`<div class="stagger">${techCard(j)}
+        <div class="eta-line"><div class="small muted" id="dist"></div></div>
+        <button class="btn btn-secondary" data-chat type="button">${icon("message")} Chat with ${esc(j.worker!.name.split(" ")[0])} about the job</button>
+        <div class="nego" id="nego"></div>
+        ${cancelBtn}</div>`);
+      break;
     case "accepted":
       render(`${techCard(j)}
         <div class="eta-line"><div class="eta-big" id="eta">-</div><div class="small" id="dist"></div></div>
-        ${cancelBtn}`);
+        ${agreedRow(j)}${cancelBtn}`);
       break;
     case "arrived":
       render(`${techCard(j)}
         <div class="eta-line"><div class="eta-big">Has arrived</div></div>
-        <p class="sub" style="margin:0">Meet them at your location.</p><div class="price-note" id="priceNote" hidden></div>${cancelBtn}`);
+        <p class="sub" style="margin:0">Meet them at your location.</p>${agreedRow(j)}${cancelBtn}`);
       break;
     case "in_progress":
       render(`${techCard(j)}
         <div class="eta-line"><div class="eta-big">Work in progress</div></div>
-        <p class="sub" style="margin:0">You'll pay once the job is done.</p><div class="price-note" id="priceNote" hidden></div>`);
+        <p class="sub" style="margin:0">You'll pay the agreed ${money(j.agreed_price ?? j.quoted_price)} once the job is done.</p>`);
       break;
     case "completed":
-      renderPayment(j);
+      void renderPayment(j);
       break;
     case "paid":
       renderRate(j);
@@ -313,40 +464,38 @@ function renderJobSheet(j: JobView) {
       $("#home").addEventListener("click", () => void showHome());
       break;
   }
-  document.getElementById("cancel")?.addEventListener("click", async () => {
-    if (!confirm("Cancel this request?")) return;
-    try {
-      await api("POST", `/jobs/${j.id}/cancel`, {});
-      toast("Request cancelled");
-      stopPoll?.();
-      void showHome();
-    } catch (e) {
-      toast((e as Error).message, "error");
-    }
-  });
+  document.getElementById("cancel")?.addEventListener("click", () => confirmCancel(j));
 }
 
 function updateLive(j: JobView) {
   const w = j.worker;
-  const pn = document.getElementById("priceNote");
-  if (pn) {
-    if (j.price_reason && j.final_price) {
-      pn.hidden = false;
-      pn.innerHTML = `${icon("alert")}<div><b>Price updated to ${money(j.final_price)}</b> (was ${money(j.quoted_price)})<br><span>${esc(j.price_reason)}</span></div>`;
-    } else pn.hidden = true;
-  }
-  if (j.price_updated_at && j.price_updated_at !== lastPriceAt) {
-    if (lastPriceAt) toast(`Your technician updated the price to ${money(j.final_price ?? j.quoted_price)}`);
-    lastPriceAt = j.price_updated_at;
-  }
+  // Online technicians stay on the map while we search, and leave it once someone has the job.
+  if (j.status === "searching") {
+    if (!stopNearby) startNearby();
+  } else if (stopNearby || techMarkers.size) stopTechs();
+
   const nf = document.getElementById("notified");
   if (nf && j.notified !== undefined) nf.textContent = `Sent to ${j.notified} technician${j.notified === 1 ? "" : "s"} nearby. First to accept gets the job.`;
-  if (w && ["accepted", "arrived", "in_progress"].includes(j.status)) chatSync(j, w.name);
+
+  if (w && ["negotiating", "accepted", "arrived", "in_progress"].includes(j.status)) chatSync(j, w.name);
+
+  const nego = document.getElementById("nego");
+  if (nego && w && j.status === "negotiating") {
+    const k = negoKey(j);
+    if (k !== lastNego) {
+      lastNego = k;
+      nego.innerHTML = negoHtml(j, "customer", w.name.split(" ")[0]);
+      bindNego(nego, j, (nj) => {
+        job = nj;
+        renderJob();
+      });
+    }
+  }
+
   if (w?.location && ["accepted", "arrived", "in_progress"].includes(j.status)) {
     if (!workerMarker) {
       workerMarker = new GlideMarker(map, w.location, "worker");
       line = routeLine(map, w.location, j.location);
-      startDist = Math.max(w.distance_km || 0.1, 0.1);
     } else {
       workerMarker.moveTo(w.location, 2000);
       line?.setLatLngs([[w.location.lat, w.location.lng], [j.location.lat, j.location.lng]]);
@@ -356,11 +505,11 @@ function updateLive(j: JobView) {
       fitted = true;
     }
   }
+  const d = document.getElementById("dist");
+  if (d && w && (j.status === "accepted" || j.status === "negotiating")) d.textContent = `${w.name.split(" ")[0]} is ${fmtDist(w.distance_km || 0)} away`;
   if (j.status === "accepted" && w) {
     const eta = document.getElementById("eta");
     if (eta) eta.textContent = `Arrives in ${fmtEta(w.eta_sec || 0)}`;
-    const d = document.getElementById("dist");
-    if (d) d.textContent = `${fmtDist(w.distance_km || 0)} away`;
   }
 }
 
@@ -380,8 +529,7 @@ async function renderPayment(j: JobView) {
   render(`<div class="stagger">
     <div class="center">${badge("check", "green")}<h2>Job complete</h2>
     <p class="sub">${esc(j.worker?.name || "Your technician")} finished the ${esc(j.skill.name.toLowerCase())} job.</p></div>
-    <div class="box row between"><span class="muted">Total to pay</span><span class="price-tag">${money(total)}</span></div>
-    ${j.price_reason && j.final_price ? `<p class="small muted" style="margin:10px 2px 0">Price changed from ${money(j.quoted_price)}: ${esc(j.price_reason)}</p>` : ""}
+    <div class="box row between"><span class="muted">Agreed price</span><span class="price-tag">${money(total)}</span></div>
     <div class="row between small" style="margin:12px 2px"><span class="muted">Your QuickFix balance</span><b class="num" style="color:${short ? "var(--red)" : "var(--green)"}">${money(balance)}</b></div>
     <button class="btn btn-primary btn-lg" id="pay">${short ? `Top up ${money(short)} to pay` : `Pay ${money(total)}`}</button></div>`);
   $("#pay").addEventListener("click", () => (short ? deposit(() => void renderPayment(j), Math.ceil(short)) : void pay(j)));
@@ -450,13 +598,11 @@ async function resume() {
 
 async function boot() {
   config = await api<Config>("GET", "/config");
-  const { pos } = await getPosition();
-  here = pos;
   map = makeMap($("#map"), here);
-  pin = new GlideMarker(map, here, "customer", true);
-  pin.marker.on("dragend", () => void relocate(pin.position));
+  watchIdle(() => view === "job", () => user.full_name);
+  await acquireLocation();
+  followDevice();
   await resume();
-  void relocate(here);
 }
 
 boot().catch((e) => {

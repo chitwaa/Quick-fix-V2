@@ -3,6 +3,7 @@ export type VerificationStatus = "none" | "pending" | "verified" | "rejected";
 export type DocReviewStatus = "pending" | "approved" | "rejected";
 export type JobStatus =
   | "searching"
+  | "negotiating"
   | "accepted"
   | "arrived"
   | "in_progress"
@@ -129,9 +130,12 @@ export interface Job {
   completed_at?: number;
   cancelled_at?: number;
   cancel_reason?: string;
-  /** Set when the technician changes the price after accepting (final_price holds the new price). */
-  price_reason?: string;
-  price_updated_at?: number;
+  /** The latest price proposal while negotiating. The other party can accept it or counter it. */
+  proposal?: { price: number; by: "customer" | "worker"; at: number };
+  /** Set once both sides agree. Locked: it never changes afterwards (final_price is set to the same value). */
+  agreed_price?: number;
+  price_agreed_at?: number;
+  departed_at?: number;
   worker_start?: LatLng;
   rating?: number;
   review?: string;
@@ -175,7 +179,6 @@ export interface JobView {
   worker?: {
     id: string;
     name: string;
-    phone: string;
     rating: number;
     jobs: number;
     location?: LatLng;
@@ -184,12 +187,13 @@ export interface JobView {
     initials: string;
     has_photo: boolean;
   };
-  customer?: { name: string; phone: string };
+  customer?: { name: string };
   payment?: Payment;
   rating?: number;
   cancel_reason?: string;
-  price_reason?: string;
-  price_updated_at?: number;
+  /** quoted_price is the starting (minimum) price; proposals can only go up from it. */
+  proposal?: { price: number; by: "customer" | "worker" };
+  agreed_price?: number;
   /** How many technicians can currently see this request (while searching). */
   notified?: number;
   /** Number of chat messages from the other party (the client compares it with what it has already seen). */

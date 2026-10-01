@@ -10,7 +10,7 @@ function svg({ radius, glyph }) {
   const scale = (512 * glyph) / 24;
   const offset = (512 - 24 * scale) / 2;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="${radius}" fill="#2563eb"/>
+  <rect width="512" height="512" rx="${radius}" fill="#2b8cf5"/>
   <g transform="translate(${offset} ${offset}) scale(${scale})" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
     <path d="${WRENCH}"/>
   </g>

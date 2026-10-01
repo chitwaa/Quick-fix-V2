@@ -5,6 +5,8 @@ const isAdmin = params.get("role") === "admin";
 let wantRole: "customer" | "worker" = params.get("role") === "worker" ? "worker" : "customer";
 const home = (role: string) => (role === "worker" ? "worker.html" : role === "admin" ? "admin.html" : "customer.html");
 
+if (params.get("expired")) toast("You were signed out after a period of inactivity. Please sign in again.", "info");
+
 const phoneForm = $<HTMLFormElement>("#phoneForm");
 const otpForm = $<HTMLFormElement>("#otpForm");
 const nameForm = $<HTMLFormElement>("#nameForm");

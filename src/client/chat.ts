@@ -69,6 +69,7 @@ function openChat() {
   const el = document.createElement("div");
   el.className = "chat";
   el.innerHTML = `<header class="chat-head"><button type="button" class="icon-btn" data-back aria-label="Back">${icon("arrow-left")}</button><b>${esc(title)}</b></header>
+    <div class="chat-note">Phone numbers and contact details are hidden. Keep everything on QuickFix.</div>
     <div class="chat-list" aria-live="polite"><p class="chat-empty">Say hello to ${esc(title.split(" ")[0])}.</p></div>
     <form class="chat-form"><input maxlength="500" placeholder="Message" autocomplete="off" aria-label="Message"><button type="submit" class="chat-send" aria-label="Send">${icon("arrow-up")}</button></form>`;
   document.body.appendChild(el);

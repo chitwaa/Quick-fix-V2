@@ -18,26 +18,29 @@ On-demand skilled workers, Yango-style. Customers request a plumber, electrician
 - **Customers pay QuickFix, never the technician.** There is no cash option: the money moves from the customer's balance to the platform, and QuickFix keeps its commission (default **15%**, editable in the admin dashboard) before crediting the technician's wallet. The commission is recorded on every payment (`commission_amount`, `worker_payout_amount`).
 - The technician's share stays in their in-app wallet until they **withdraw** it (Earnings tab, minimum K10, to MTN MoMo / Airtel Money / Zamtel Kwacha).
 - All deposits and withdrawals are **simulated**: balances change and are logged, but no real money moves.
-- **Price changes:** once a technician has arrived or is working they can tap **Adjust price** (K10 up to 3x the quote) and must give a reason. The customer sees the new price and the reason immediately, and pays the adjusted total.
+- **Price:** negotiated and locked before the technician travels (see "How a job works"); the customer pays exactly the agreed price.
 - Admin dashboard shows total commission earned, gross job value, money held for customers and technicians, and money withdrawn.
+
+### Sessions
+Sessions end after **30 minutes without activity** (`SESSION_IDLE_MIN`). The app renews the session while the person is really using it, and also signs them out after **15 minutes of not touching it**, with a 60-second "Still there?" warning first. Technicians who are online or on a job, and customers with a live request, are exempt, so nobody is signed out mid-job. Admins are never exempt. Tokens issued under the old 30-day policy stop working, so everyone signs in once after this deploy.
 
 ### Technician verification
 - **Admin review screen:** applicants are listed with their photo and a filter (Needs review / Verified / Rejected / All). Selecting one shows everything they submitted (personal details, trades, experience, rates, biography, previous work, next of kin) with **every uploaded document displayed inline** (click one to enlarge it, with previous/next), automatic checks (required documents, NRC format, age, next of kin), and Approve / Reject (with quick reasons the technician sees).
 - Registration collects NRC, certificates, proof of address, a **profile photo** and **next of kin** (name, relationship and a phone number different from the technician's). Admins see the next of kin next to each application.
 - The profile photo uploaded at registration is the picture customers see on the technician card when a job is accepted, and the technician's own avatar. Technicians can change it from the Profile tab.
 
-### How matching works (first to accept wins)
-1. The customer requests a service. The server finds every technician who is verified, online (location sent in the last 90 s), free, has that trade, and is within **5 km** of the job (`MATCH_RADIUS_KM` to change it).
-2. **All of them are notified at the same time.** There is no ranking: whoever taps **Accept** first gets the job. The customer sees "Sent to N technicians nearby".
-3. Saves are compare-and-set, so if two technicians tap at once exactly one wins and the other is told someone got there first. The offer then disappears for everyone else.
-4. Declining only removes the request for that technician. If nobody in range is left, or 60 seconds pass, the customer sees "No technician available" and can search again.
-5. On accept, the technician's location is shared with the customer, who sees them move on the map with distance and ETA. Arrival is auto-detected within 60 m. Then `arrived -> in_progress -> completed -> paid`.
+### How a job works
+1. **Request.** The customer picks a service. Their location is the **device's real location** (it can't be dragged, so the technician comes to where the phone is). The customer's map shows the **online, free technicians** around them, live.
+2. **First to accept wins.** The request goes to every eligible technician within **5 km** (`MATCH_RADIUS_KM`) at once (verified, online with a fresh location, free, has the trade, hasn't declined). Whoever taps **Accept** first gets the job; saves are compare-and-set, so simultaneous taps still produce exactly one winner. If nobody accepts within 60 seconds, or everyone declines, the customer sees "No technician available".
+3. **Agree a price (the technician hasn't set off yet).** The service's starting price is the **minimum**. The customer and technician chat about the problem, then either side proposes a price (the minimum up to 3x it) and the other accepts or counters. Once someone accepts, the price is **agreed and locked**: neither side can change it, not on the road, not while working, not at completion. A technician who can't agree can let the job go, and it goes back out to the other technicians.
+4. **Travel.** Only then does the technician **confirm the agreed price and head over**. The customer sees them move on the map with distance and ETA, and arrival is auto-detected within 60 m. Then `arrived -> in_progress -> completed -> paid`.
+5. **Everything goes through QuickFix.** Phone numbers are never shown to the other side (no call buttons) and phone numbers, emails and messaging-app names typed into chat are masked, so deals can't move off the platform. Customers pay from their QuickFix balance, technicians are paid from the wallet.
 
 ### Real people only (no simulation)
 Everything is live: real accounts, real technicians, real phone GPS.
 - **Sign-in:** open the app (logo splash), pick Customer or Technician, enter your phone number. A new number is asked for a name, then both new and returning numbers enter the verification code, which is **always `123456`** for now (no SMS gateway yet). The phone number is tied to the account, so signing in with it always returns the same account. Change the code with `DEMO_OTP`.
-- **Matching:** requests go to every eligible technician within 5 km at once and the first to accept gets the job (see above). If nobody is online nearby the customer sees "No technician available".
-- **Chat and call:** once a technician accepts, both people get a message button (in-app chat, polled every 2 s) and a call button on the job card.
+- **Matching:** see "How a job works" above.
+- **Chat:** once a technician accepts, both people get a message button (in-app chat, polled every 2 s).
 - **Pre-verified technician:** set `SEED_WORKER_PHONE` and optionally `SEED_WORKER_NAME`; that person is created as a verified welder and signs in with the phone number and the demo code. Other technicians register with documents and an admin approves them.
 - **Admin:** signs in with an **email address and password only** at `/login.html?role=admin`. Set `ADMIN_EMAIL` (one or several, comma-separated) and `ADMIN_PASSWORD` (10+ characters); the account is created for you and changing the password variable rotates it. Five wrong attempts lock it for 15 minutes. Any admin can add more admins from the dashboard (name, email, password), and remove admins that were added there. Admins set up through `ADMIN_EMAIL` can only be changed in the server settings.
 

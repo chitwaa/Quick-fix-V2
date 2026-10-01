@@ -13,9 +13,10 @@ import type {
 import { getDoc, loadDB, putDoc, saveDB, storeMode, type DB } from "./store";
 import { demoOtp, ensureSeed, hashCode, normalizeZm, setLoginCode } from "./seed";
 import { REQUIRED_DOCS, SKILLS, skillById } from "./skills";
-import { round2 } from "./geo";
+import { haversineKm, round2 } from "./geo";
 import {
   activeJobFor,
+  busyWorkerIds,
   advanceAll,
   acceptJob,
   cfg,
@@ -36,6 +37,7 @@ export interface Req {
 export interface Res {
   status: number;
   body: unknown;
+  headers?: Record<string, string>;
 }
 
 class HttpError extends Error {
@@ -49,6 +51,8 @@ interface Ctx {
   db: DB;
   now: number;
   user?: User;
+  /** A token was sent but is no longer valid (expired from inactivity). */
+  expired?: boolean;
   params: Record<string, string>;
   query: Record<string, string>;
   body: any;
@@ -61,12 +65,15 @@ const SECRET = () => process.env.SESSION_SECRET || "quickfix-dev-secret-change-m
 const b64 = (s: string) => Buffer.from(s).toString("base64url");
 
 function signToken(uid: string, now: number): string {
-  const payload = b64(JSON.stringify({ uid, exp: now + 30 * 24 * 3600 * 1000 }));
+  const payload = b64(JSON.stringify({ uid, exp: now + IDLE_MS() }));
   const sig = createHmac("sha256", SECRET()).update(payload).digest("base64url");
   return `${payload}.${sig}`;
 }
 
-function readToken(token: string | undefined, now: number): string | undefined {
+/** A session lasts this long without activity. The app refreshes it while the person is actually using it. */
+const IDLE_MS = () => Number(process.env.SESSION_IDLE_MIN ?? 30) * 60_000;
+
+function readToken(token: string | undefined, now: number): { uid: string; exp: number } | undefined {
   if (!token) return undefined;
   const [payload, sig] = token.split(".");
   if (!payload || !sig) return undefined;
@@ -76,7 +83,9 @@ function readToken(token: string | undefined, now: number): string | undefined {
   if (a.length !== b.length || !timingSafeEqual(a, b)) return undefined;
   try {
     const { uid, exp } = JSON.parse(Buffer.from(payload, "base64url").toString());
-    return exp > now ? uid : undefined;
+    // Expired, or issued under the old long-lived policy (more than one idle window into the future): sign in again.
+    if (!(exp > now) || exp - now > IDLE_MS() + 5000) return undefined;
+    return { uid, exp };
   } catch {
     return undefined;
   }
@@ -97,7 +106,7 @@ const publicUser = (u: User) => ({
 const uid = (p: string) => `${p}_${Date.now().toString(36)}${randomBytes(3).toString("hex")}`;
 
 function needUser(c: Ctx, role?: Role): User {
-  if (!c.user) throw new HttpError(401, "Please sign in");
+  if (!c.user) throw new HttpError(401, c.expired ? "You were signed out after a period of inactivity. Please sign in again." : "Please sign in");
   if (role && c.user.role !== role) throw new HttpError(403, `This area is for ${role}s`);
   return c.user;
 }
@@ -256,15 +265,36 @@ route("POST", "/api/me", (c) => {
 
 /* customer */
 
+/** How far from the customer online technicians are drawn on the map. */
+const SHOW_KM = 10;
+
+/** Online, free technicians around a point, for the customer's map. Positions are rounded (~100 m) and ids are opaque. */
 route("GET", "/api/nearby", (c) => {
   needUser(c);
-  const skill = skillById(str(c.query.skill_id));
-  if (!skill) throw bad("Unknown service");
+  const skill = c.query.skill_id ? skillById(str(c.query.skill_id)) : undefined;
+  if (c.query.skill_id && !skill) throw bad("Unknown service");
+  const here = c.query.lat !== undefined && c.query.lng !== undefined ? loc({ lat: c.query.lat, lng: c.query.lng }) : undefined;
   const k = cfg();
-  const count = Object.values(c.db.workers).filter(
-    (w) => w.is_available && w.verification_status === "verified" && w.skill_ids.includes(skill.id) && w.location_at && c.now - w.location_at <= k.heartbeatMs,
-  ).length;
-  return { count };
+  const busy = busyWorkerIds(c.db);
+  const online = Object.values(c.db.workers).filter(
+    (w) =>
+      w.is_available &&
+      w.verification_status === "verified" &&
+      !busy.has(w.user_id) &&
+      !!w.location &&
+      !!w.location_at &&
+      c.now - w.location_at <= k.heartbeatMs &&
+      (!skill || w.skill_ids.includes(skill.id)),
+  );
+  const inRange = (w: Worker) => !here || haversineKm(w.location as LatLng, here) <= k.radiusKm;
+  const tag = (id: string) => createHmac("sha256", SECRET()).update(`nearby:${id}`).digest("hex").slice(0, 10);
+  const r3 = (n: number) => Math.round(n * 1000) / 1000;
+  return {
+    count: online.filter(inRange).length,
+    technicians: online
+      .filter((w) => !here || haversineKm(w.location as LatLng, here) <= SHOW_KM)
+      .map((w) => ({ id: tag(w.user_id), lat: r3((w.location as LatLng).lat), lng: r3((w.location as LatLng).lng), skills: w.skill_ids, in_range: inRange(w) })),
+  };
 });
 
 route("POST", "/api/jobs", (c) => {
@@ -322,7 +352,7 @@ route("POST", "/api/jobs/:id/cancel", (c) => {
   const u = needUser(c, "customer");
   const job = getJob(c, c.params.id);
   if (job.customer_id !== u.id) throw new HttpError(404, "Job not found");
-  if (!["searching", "unmatched", "accepted", "arrived"].includes(job.status)) throw bad("This job can no longer be cancelled");
+  if (!["searching", "unmatched", "negotiating", "accepted", "arrived"].includes(job.status)) throw bad("This job can no longer be cancelled");
   job.status = "cancelled";
   job.cancelled_at = c.now;
   job.cancel_reason = str(c.body?.reason, 120) || "Cancelled by customer";
@@ -389,7 +419,14 @@ route("POST", "/api/jobs/:id/rate", (c) => {
 
 /* chat */
 
-const CHAT_STATES: Job["status"][] = ["accepted", "arrived", "in_progress", "completed"];
+const CHAT_STATES: Job["status"][] = ["negotiating", "accepted", "arrived", "in_progress", "completed"];
+
+/** Everything goes through QuickFix: phone numbers, emails and messaging apps are hidden so deals can't move off-platform. */
+export const maskContacts = (t: string) =>
+  t
+    .replace(/\+?\d[\d\s().-]{6,}\d/g, "[number hidden]")
+    .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "[email hidden]")
+    .replace(/\b(whats\s?app|telegram|signal|viber|imo)\b/gi, "[app hidden]");
 
 function chatSide(c: Ctx, job: Job): "customer" | "worker" {
   const u = needUser(c);
@@ -409,8 +446,8 @@ route("GET", "/api/jobs/:id/messages", (c) => {
 route("POST", "/api/jobs/:id/messages", (c) => {
   const job = getJob(c, c.params.id);
   const me = chatSide(c, job);
-  if (!CHAT_STATES.includes(job.status)) throw bad("Chat is available once a technician has accepted the job");
-  const text = str(c.body?.text, 500);
+  if (!CHAT_STATES.includes(job.status)) throw bad("Chat opens once a technician accepts the job");
+  const text = maskContacts(str(c.body?.text, 500));
   if (!text) throw bad("Write a message first");
   const list = (c.db.messages[job.id] ??= []);
   const msg: ChatMessage = { id: uid("m"), from: me, text, at: Math.max(c.now, (list[list.length - 1]?.at ?? 0) + 1) };
@@ -620,29 +657,76 @@ function workerJob(c: Ctx, from: Job["status"][]) {
   return { w, job };
 }
 
-/** Changes the job price after accepting. Always explained to the customer, and never silently ignored. */
-function setPrice(job: Job, priceIn: unknown, reason: unknown, now: number) {
-  const price = round2(Number(priceIn));
-  const max = round2(job.quoted_price * 3);
-  if (!Number.isFinite(price) || price < 10) throw bad("The price must be at least K10");
-  if (price > max) throw bad(`The price can be at most K${max} (3 times the original K${job.quoted_price})`);
-  if (price === job.quoted_price) {
-    job.final_price = undefined;
-    job.price_reason = undefined;
-    job.price_updated_at = undefined;
-    return;
-  }
-  const why = str(reason, 120);
-  if (why.length < 3) throw bad("Tell the customer why the price changed");
-  job.final_price = price;
-  job.price_reason = why;
-  job.price_updated_at = now;
+/* ---- price negotiation: the starting price is the minimum; both sides must agree on the final one, then it is locked ---- */
+
+function partyOf(c: Ctx, job: Job): "customer" | "worker" {
+  return chatSide(c, job);
 }
 
-route("POST", "/api/worker/jobs/:id/price", (c) => {
-  const { job } = workerJob(c, ["arrived", "in_progress"]);
-  setPrice(job, c.body?.price, c.body?.reason, c.now);
+function agree(job: Job, price: number, now: number) {
+  job.agreed_price = price;
+  job.final_price = price;
+  job.price_agreed_at = now;
+  job.proposal = undefined;
+}
+
+route("POST", "/api/jobs/:id/price/propose", (c) => {
+  const job = getJob(c, c.params.id);
+  const me = partyOf(c, job);
+  advanceAll(c.db, c.now);
+  if (job.status !== "negotiating") throw bad("Prices can only be discussed right after a technician accepts");
+  if (job.agreed_price !== undefined) throw bad("The price is already agreed and can't be changed");
+  const price = round2(Number(c.body?.price));
+  const max = round2(job.quoted_price * 3);
+  if (!Number.isFinite(price) || price < job.quoted_price) throw bad(`The price can't be lower than the starting price of K${job.quoted_price}`);
+  if (price > max) throw bad(`The price can be at most K${max} (3 times the starting price)`);
+  // Proposing exactly what the other person already proposed is the same as accepting it.
+  if (job.proposal && job.proposal.by !== me && job.proposal.price === price) agree(job, price, c.now);
+  else job.proposal = { price, by: me, at: c.now };
+  c.dirty = true;
+  return { job: jobView(c.db, job, c.now, me) };
+});
+
+route("POST", "/api/jobs/:id/price/accept", (c) => {
+  const job = getJob(c, c.params.id);
+  const me = partyOf(c, job);
+  advanceAll(c.db, c.now);
+  if (job.status !== "negotiating") throw bad("Prices can only be discussed right after a technician accepts");
+  if (job.agreed_price !== undefined) throw bad("The price is already agreed");
+  if (!job.proposal) throw bad("There is no price proposal to accept");
+  if (job.proposal.by === me) throw bad("The other person has to accept your proposal");
+  agree(job, job.proposal.price, c.now);
+  c.dirty = true;
+  return { job: jobView(c.db, job, c.now, me) };
+});
+
+/** Once the price is agreed the technician confirms it and starts travelling. */
+route("POST", "/api/worker/jobs/:id/depart", (c) => {
+  const { w, job } = workerJob(c, ["negotiating"]);
+  if (job.agreed_price === undefined) throw bad("Agree a price with the customer first");
+  const start = c.body?.location ? loc(c.body.location) : w.location;
+  if (start) {
+    w.location = start;
+    w.location_at = c.now;
+  }
+  job.status = "accepted";
+  job.departed_at = c.now;
+  job.worker_start = start ?? job.location;
   return { job: jobView(c.db, job, c.now, "worker") };
+});
+
+/** The technician can't agree with the customer: the request goes back out to the other technicians. */
+route("POST", "/api/worker/jobs/:id/release", (c) => {
+  const { w, job } = workerJob(c, ["negotiating"]);
+  if (!job.tried.includes(w.user_id)) job.tried.push(w.user_id);
+  job.status = "searching";
+  job.worker_id = undefined;
+  job.accepted_at = undefined;
+  job.proposal = undefined;
+  job.search_started_at = c.now;
+  delete c.db.messages[job.id];
+  advanceAll(c.db, c.now);
+  return { ok: true };
 });
 
 route("POST", "/api/worker/jobs/:id/arrived", (c) => {
@@ -662,10 +746,7 @@ route("POST", "/api/worker/jobs/:id/start", (c) => {
 
 route("POST", "/api/worker/jobs/:id/complete", (c) => {
   const { w, job } = workerJob(c, ["in_progress"]);
-  if (c.body?.final_price !== undefined && round2(Number(c.body.final_price)) !== (job.final_price ?? job.quoted_price)) {
-    setPrice(job, c.body.final_price, c.body.reason ?? job.price_reason, c.now);
-  }
-  job.final_price = job.final_price ?? job.quoted_price;
+  job.final_price = job.agreed_price ?? job.quoted_price;
   job.status = "completed";
   job.completed_at = c.now;
   w.total_jobs_completed += 1;
@@ -949,11 +1030,12 @@ export async function handle(req: Req): Promise<Res> {
 
       const auth = req.headers["authorization"] || req.headers["Authorization"];
       const token = auth?.startsWith("Bearer ") ? auth.slice(7) : undefined;
-      const userId = readToken(token, now);
+      const session = readToken(token, now);
       const ctx: Ctx = {
         db,
         now,
-        user: userId ? db.users[userId] : undefined,
+        user: session ? db.users[session.uid] : undefined,
+        expired: !!token && !session,
         params,
         query: req.query,
         body: req.body,
@@ -970,7 +1052,13 @@ export async function handle(req: Req): Promise<Res> {
       }
       if (!ctx.dirty || (await saveDB(db))) {
         if (failure) throw failure;
-        return { status: 200, body };
+        // Keep an active session alive: once half the idle window has passed, hand the app a fresh token. Only when the
+        // app says the person is really using it (taps, or a live job), so an abandoned tab still times out.
+        const headers: Record<string, string> = {};
+        if (session && ctx.user && req.headers["x-activity"] === "1" && session.exp - now < IDLE_MS() / 2) {
+          headers["x-session-token"] = signToken(session.uid, now);
+        }
+        return { status: 200, body, headers };
       }
     }
     return { status: 409, body: { error: "The server is busy. Please try again." } };

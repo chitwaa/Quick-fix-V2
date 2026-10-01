@@ -10,6 +10,7 @@ async function call(method: string, path: string, body?: any, token?: string, qu
   const r = await handle({ method, path, query, body, headers: token ? { authorization: `Bearer ${token}` } : {} });
   return { ...(r.body as any), http: r.status };
 }
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const LUSAKA = { lat: -15.4167, lng: 28.2833 };
 const NEAR = { lat: LUSAKA.lat + 0.01, lng: LUSAKA.lng };
 
@@ -82,11 +83,15 @@ export const done = (async () => {
   assert.equal((await call("POST", `/api/jobs/${job.id}/messages`, { text: "hello?" }, custTok)).http, 400);
 
   const acc = await call("POST", `/api/worker/jobs/${job.id}/accept`, { location: NEAR }, welder.token);
-  assert.equal(acc.job.status, "accepted");
+  assert.equal(acc.job.status, "negotiating", "accepting opens a price discussion; nobody travels yet");
+  assert.equal(acc.job.customer.phone, undefined, "the technician never sees the customer's number");
   const track = (await call("GET", `/api/jobs/${job.id}`, undefined, custTok)).job;
+  assert.equal(track.status, "negotiating");
   assert.equal(track.worker.name, "Patrick Nkhoma");
-  assert.equal(track.worker.phone, "+260977123456");
+  assert.equal(track.worker.phone, undefined, "the customer never sees the technician's number");
+  assert.ok(!JSON.stringify(track).includes("977123456"), "the number appears nowhere in what the customer receives");
   assert.ok(track.worker.distance_km > 1 && track.worker.eta_sec > 0, "distance + ETA from the real GPS position");
+  assert.equal(track.quoted_price, 220, "the starting price is the minimum");
 
   // ---- in-app chat between the two real people
   const m1 = await call("POST", `/api/jobs/${job.id}/messages`, { text: "Hi Patrick, the gate is the blue one" }, custTok);
@@ -100,27 +105,44 @@ export const done = (async () => {
   assert.equal(later.length, 1);
   assert.equal((await call("GET", `/api/jobs/${job.id}/messages`, undefined, cust.token)).http, 404, "outsiders cannot read the chat");
 
+  // contact details are hidden so the deal can't move off the platform
+  const masked = await call("POST", `/api/jobs/${job.id}/messages`, { text: "call me on 0977 123 456 or mail me a@b.com or whatsapp me, it is K250" }, welder.token);
+  assert.equal(masked.message.text, "call me on [number hidden] or mail me [email hidden] or [app hidden] me, it is K250", "prices stay, contact details go");
+
+  // ---- price negotiation: the starting price is the minimum, both sides must agree, then it is locked
+  const propose = (tok: string, price: number, id = job.id) => call("POST", `/api/jobs/${id}/price/propose`, { price }, tok);
+  const acceptPrice = (tok: string, id = job.id) => call("POST", `/api/jobs/${id}/price/accept`, {}, tok);
+  const depart = (tok: string, id = job.id) => call("POST", `/api/worker/jobs/${id}/depart`, { location: NEAR }, tok);
+  assert.equal((await depart(welder.token)).http, 400, "can't start travelling before a price is agreed");
+  assert.equal((await propose(custTok, 200)).http, 400, "below the starting price");
+  assert.match((await propose(custTok, 700)).error, /at most K660/);
+  assert.equal((await propose(cust.token, 300)).http, 404, "outsiders can't negotiate");
+  assert.equal((await acceptPrice(custTok)).http, 400, "nothing to accept yet");
+  assert.equal((await propose(welder.token, 300)).job.proposal.by, "worker");
+  assert.equal((await acceptPrice(welder.token)).http, 400, "you can't accept your own proposal");
+  const seenProposal = (await call("GET", `/api/jobs/${job.id}`, undefined, custTok)).job;
+  assert.deepEqual(seenProposal.proposal, { price: 300, by: "worker" });
+  assert.equal(seenProposal.agreed_price, undefined);
+  assert.equal((await propose(custTok, 220)).job.proposal.by, "customer", "the customer counters back down to the minimum");
+  const agreed = await acceptPrice(welder.token);
+  assert.equal(agreed.job.agreed_price, 220);
+  assert.equal(agreed.job.proposal, undefined);
+  assert.equal((await propose(custTok, 300)).http, 400, "locked: the customer can't change it");
+  assert.equal((await propose(welder.token, 300)).http, 400, "locked: the technician can't change it");
+  assert.equal((await acceptPrice(custTok)).http, 400);
+  assert.equal((await depart(custTok)).http, 403, "only the technician starts the trip");
+  assert.equal((await depart(welder.token)).job.status, "accepted", "once agreed, the technician confirms and starts coming");
+  assert.equal((await propose(custTok, 300)).http, 400, "and the price is still locked on the road");
+
   // ---- arrival is detected from the welder's real GPS, then the job runs
   await call("POST", "/api/worker/location", LUSAKA, welder.token);
   assert.equal((await call("GET", `/api/jobs/${job.id}`, undefined, custTok)).job.status, "arrived");
-  // ---- the technician can change the price while working (never silently ignored)
-  const price = (body: any) => call("POST", `/api/worker/jobs/${job.id}/price`, body, welder.token);
   assert.equal((await call("POST", `/api/worker/jobs/${job.id}/start`, {}, welder.token)).http, 200);
-  assert.equal((await price({ price: 5, reason: "Cheap" })).http, 400, "below K10");
-  assert.match((await price({ price: 700, reason: "Gold gate" })).error, /at most K660/, "above 3x the quote is refused with a clear message");
-  assert.match((await price({ price: 300 })).error, /why/, "a reason is required");
-  const raised = await price({ price: 300, reason: "Extra materials needed" });
-  assert.equal(raised.http, 200, JSON.stringify(raised));
-  assert.equal(raised.job.final_price, 300);
-  const seenPrice = (await call("GET", `/api/jobs/${job.id}`, undefined, custTok)).job;
-  assert.equal(seenPrice.final_price, 300, "the customer sees the new price");
-  assert.equal(seenPrice.price_reason, "Extra materials needed", "and why");
-  assert.equal(seenPrice.quoted_price, 220, "next to the original");
-  const restored = await price({ price: 220 });
-  assert.equal(restored.job.final_price, undefined, "going back to the original clears the change");
-  assert.equal(restored.job.price_reason, undefined);
-  assert.equal((await call("POST", `/api/worker/jobs/${job.id}/complete`, {}, welder.token)).job.status, "completed");
-  assert.equal((await price({ price: 400, reason: "Too late" })).http, 400, "no price changes after the job is complete");
+  assert.equal((await propose(custTok, 300)).http, 400, "still locked while working");
+  assert.equal((await call("POST", `/api/worker/jobs/${job.id}/price`, { price: 400, reason: "x" }, welder.token)).http, 404, "there is no way to change the price after agreeing");
+  const finished = await call("POST", `/api/worker/jobs/${job.id}/complete`, { final_price: 999 }, welder.token);
+  assert.equal(finished.job.status, "completed");
+  assert.equal(finished.job.final_price, 220, "completion can't override the agreed price either");
 
   // ---- customer pays from their QuickFix balance: nothing to pay with yet, so top up first
   const topUp = (amount: number, extra: any = {}) => call("POST", "/api/customer/deposit", { amount, provider: "MTN MoMo", phone: "0966555444", ...extra }, custTok);
@@ -152,9 +174,13 @@ export const done = (async () => {
   await call("POST", "/api/worker/location", NEAR, welder.token);
   const j2 = (await call("POST", "/api/jobs", { skill_id: "welder", description: "Burglar bars", location: LUSAKA }, custTok)).job;
   await call("POST", `/api/worker/jobs/${j2.id}/accept`, { location: NEAR }, welder.token);
+  assert.equal((await propose(custTok, 260, j2.id)).job.proposal.price, 260);
+  const auto = await propose(welder.token, 260, j2.id);
+  assert.equal(auto.job.agreed_price, 260, "proposing the same price the other side proposed is an agreement");
+  assert.equal((await depart(welder.token, j2.id)).job.status, "accepted");
   await call("POST", `/api/worker/jobs/${j2.id}/start`, {}, welder.token);
-  const done2 = await call("POST", `/api/worker/jobs/${j2.id}/complete`, { final_price: 260, reason: "Extra burglar bars" }, welder.token);
-  assert.equal(done2.job.final_price, 260, "the price can also be set when completing");
+  const done2 = await call("POST", `/api/worker/jobs/${j2.id}/complete`, {}, welder.token);
+  assert.equal(done2.job.final_price, 260, "the agreed price is what gets charged");
   await call("POST", `/api/jobs/${j2.id}/pay`, {}, custTok);
   assert.equal((await call("GET", "/api/worker/wallet", undefined, welder.token)).balance, 408, "187 + (260 less 15%)");
 
@@ -243,6 +269,14 @@ export const done = (async () => {
   const p3 = await makePlumber("0966666777", "Far Plumber", { lat: LUSAKA.lat + 0.09, lng: LUSAKA.lng }); // ~10 km, outside the 5 km radius
   await call("POST", "/api/worker/location", NEAR, tech.token); // keep the first plumber's location fresh (~1.1 km)
 
+  // online technicians are drawn on the customer's map: rounded positions, opaque ids, free technicians only
+  const map = await call("GET", "/api/nearby", undefined, custTok, { skill_id: "plumber", lat: String(LUSAKA.lat), lng: String(LUSAKA.lng) });
+  assert.equal(map.technicians.length, 2, "two plumbers within 10 km are shown, the one 10+ km away is not");
+  assert.equal(map.count, 2);
+  assert.ok(map.technicians.every((t: any) => t.in_range && t.id.length === 10 && !t.id.startsWith("u_") && String(t.lat).split(".")[1].length <= 3));
+  assert.equal((await call("GET", "/api/nearby", undefined, custTok, { skill_id: "plumber" })).technicians.length, 3, "without a position nothing is filtered by distance");
+  assert.equal((await call("GET", "/api/nearby", undefined, custTok, { skill_id: "painter", lat: String(LUSAKA.lat), lng: String(LUSAKA.lng) })).technicians.length, 0, "the trade filter works");
+
   const r1 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Blocked sink", location: LUSAKA }, custTok)).job;
   assert.equal(r1.status, "searching");
   assert.equal(r1.notified, 2, "both plumbers in range are notified at once, the one 10 km away is not");
@@ -256,7 +290,12 @@ export const done = (async () => {
   assert.match(late.error, /first/, "the slower plumber is told someone else got there first");
   assert.equal((await call("GET", "/api/worker/state", undefined, tech.token)).offer, null, "and the offer disappears for them");
   assert.equal((await call("GET", `/api/jobs/${r1.id}`, undefined, custTok)).job.worker.name, "Second Plumber");
-  await call("POST", `/api/jobs/${r1.id}/cancel`, {}, custTok);
+  assert.equal((await call("GET", `/api/jobs/${r1.id}`, undefined, custTok)).job.status, "negotiating");
+  assert.equal((await call("GET", "/api/nearby", undefined, custTok, { skill_id: "plumber" })).technicians.length, 2, "a technician on a job leaves the map");
+  assert.equal((await call("POST", `/api/jobs/${r1.id}/cancel`, {}, custTok)).job.status, "cancelled", "the customer can cancel while negotiating");
+  const afterCancel = await call("GET", "/api/worker/state", undefined, p2.token);
+  assert.equal(afterCancel.active_job, null, "the technician is free again");
+  assert.equal((await call("GET", `/api/jobs/${r1.id}`, undefined, p2.token)).job.status, "cancelled", "and can still read why the job ended");
 
   // a decline only removes it for that technician; when everyone in range has declined the request lapses
   const r2 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Leaking pipe", location: LUSAKA }, custTok)).job;
@@ -270,6 +309,21 @@ export const done = (async () => {
   const r3 = (await call("POST", `/api/jobs/${r2.id}/retry`, {}, custTok)).job;
   assert.equal(r3.status, "searching", "searching again clears the declines");
   await call("POST", `/api/jobs/${r2.id}/cancel`, {}, custTok);
+
+  // a technician who can't agree a price lets go, and the request goes back out to the others
+  const r5 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Geyser leak", location: LUSAKA }, custTok)).job;
+  assert.equal((await call("POST", `/api/worker/jobs/${r5.id}/accept`, { location: NEAR }, p2.token)).job.status, "negotiating");
+  await call("POST", `/api/jobs/${r5.id}/messages`, { text: "How much for the geyser?" }, custTok);
+  assert.equal((await call("POST", `/api/worker/jobs/${r5.id}/release`, {}, tech.token)).http, 404, "only the technician on the job can release it");
+  assert.equal((await call("POST", `/api/worker/jobs/${r5.id}/release`, {}, p2.token)).http, 200);
+  const relisted = (await call("GET", `/api/jobs/${r5.id}`, undefined, custTok)).job;
+  assert.equal(relisted.status, "searching", "back to searching");
+  assert.equal(relisted.worker, undefined);
+  assert.equal(relisted.notified, 1, "the one who let go is not offered it again, the other plumber is");
+  assert.equal((await call("GET", `/api/jobs/${r5.id}/messages`, undefined, custTok)).messages.length, 0, "the old conversation is cleared");
+  assert.equal((await call("GET", "/api/worker/state", undefined, p2.token)).offer, null);
+  assert.ok((await call("GET", "/api/worker/state", undefined, tech.token)).offer, "the other plumber gets the offer");
+  await call("POST", `/api/jobs/${r5.id}/cancel`, {}, custTok);
 
   // two technicians tap Accept in the same instant: exactly one gets the job
   const r4 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Broken tap", location: LUSAKA }, custTok)).job;
@@ -304,6 +358,29 @@ export const done = (async () => {
   assert.equal((await call("POST", `/api/admin/admins/${added.id}/remove`, {}, admin.token)).http, 200);
   assert.equal((await call("GET", "/api/admin/overview", undefined, a2.token)).http, 401, "a removed admin loses access immediately");
   assert.equal((await call("POST", "/api/auth/admin-login", { email: "second@example.com", password: "another long password" })).http, 400);
+
+  // ---- sessions expire after inactivity, and stay alive while the app is really being used
+  const me = (tok: string, headers: Record<string, string> = {}) => handle({ method: "GET", path: "/api/me", query: {}, body: undefined, headers: { authorization: `Bearer ${tok}`, ...headers } });
+  process.env.SESSION_IDLE_MIN = "0.05"; // 3 seconds
+  const short = await signIn("0977111222");
+  await sleep(1700); // more than half the window has passed
+  const quiet = await me(short.token);
+  assert.equal(quiet.status, 200);
+  assert.equal(quiet.headers?.["x-session-token"], undefined, "no refresh without real activity");
+  const active = await me(short.token, { "x-activity": "1" });
+  assert.ok(active.headers?.["x-session-token"], "a fresh token is issued while the person is active");
+  const renewed = active.headers!["x-session-token"];
+  await sleep(1700); // the original token is now past its end, the renewed one is not
+  const gone = await me(short.token);
+  assert.equal(gone.status, 401);
+  assert.match((gone.body as any).error, /inactivity/, "the person is told why they were signed out");
+  assert.equal((await me(renewed)).status, 200, "the renewed session carries on");
+  await sleep(3200);
+  assert.equal((await me(renewed)).status, 401, "and ends once they stop");
+  process.env.SESSION_IDLE_MIN = "60"; // a token issued under a much longer policy is not honoured
+  const longLived = await signIn("0977111222");
+  delete process.env.SESSION_IDLE_MIN;
+  assert.equal((await me(longLived.token)).status, 401, "old long-lived tokens are refused");
 
   const ov = await call("GET", "/api/admin/overview", undefined, admin.token);
   assert.equal(ov.stats.commission_earned, 72);
