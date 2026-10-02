@@ -258,10 +258,13 @@ function paintView() {
   else key = `tab:${tab}:${w.is_available}`;
 
   if (key !== renderKey) {
-    if (job && job.status === "accepted" && renderKey === `job:${job.id}:negotiating`) {
-      // Whoever said yes last, the technician is now on their way and navigation starts.
-      toast(`Price agreed: ${money(job.agreed_price ?? job.quoted_price)}. Head over to the customer.`, "success");
-      void say(`Price agreed, ${spokenMoney(job.agreed_price ?? job.quoted_price)}.`);
+    if (job && (job.status === "accepted" || job.status === "arrived") && renderKey === `job:${job.id}:negotiating`) {
+      // Whoever said yes last, the technician is now on their way and navigation starts. Within 60 m of the customer there
+      // is nothing to navigate: they have already arrived, and should be told why the screen skipped ahead.
+      const price = job.agreed_price ?? job.quoted_price;
+      const here = job.status === "arrived";
+      toast(here ? `Price agreed: ${money(price)}. You're already at the customer's location.` : `Price agreed: ${money(price)}. Head over to the customer.`, "success");
+      void say(here ? `Price agreed, ${spokenMoney(price)}. You have arrived at your destination.` : `Price agreed, ${spokenMoney(price)}.`);
     }
     renderKey = key;
     lastNego = "";

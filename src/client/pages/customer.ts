@@ -376,7 +376,9 @@ function renderJob() {
     // The technician let go because they couldn't agree a price: the request is back out to the others.
     if (lastStatus === "negotiating" && j.status === "searching") toast("Your technician couldn't take the job. Finding someone else.", "info");
     // Agreeing the price sends the technician off straight away.
-    if (lastStatus === "negotiating" && j.status === "accepted" && j.worker) toast(`Price agreed. ${j.worker.name.split(" ")[0]} is on the way.`, "success");
+    if (lastStatus === "negotiating" && (j.status === "accepted" || j.status === "arrived") && j.worker) {
+      toast(`Price agreed. ${j.worker.name.split(" ")[0]} ${j.status === "arrived" ? "is already here." : "is on the way."}`, "success");
+    }
     lastStatus = j.status;
     renderKey = key;
     lastNego = "";
