@@ -1,0 +1,281 @@
+// QuickFix data model (DBML). Paste this into https://dbdiagram.io/d to see the ERD.
+//
+// This is the LOGICAL model: the entities the app works with, taken from shared/types.ts and server/store.ts.
+// Physically, everything is stored in one key-value table (see supabase/schema.sql):
+//
+//   qf_kv (key text primary key, value text, ver bigint, updated_at timestamptz)
+//
+//   key = 'db'                              the "hot" document: accounts, technician profiles, open jobs, running totals
+//   key = 'msg:<job>:<time>'                chat messages                  -> messages
+//   key = 'led:<owner>:<time>:<id>'         wallet / balance history       -> wallet_ledger
+//   key = 'job:<id>', 'uj:<user>:<time>:<job>'   finished jobs and the per-person index of them -> jobs
+//   key = 'presence:<technician>'           live position                  -> worker_presence
+//   key = 'doc:<id>'                        uploaded documents             -> worker_docs.file_data
+//
+// Mapping notes:
+//  - wallet_ledger is one table for both customer and technician history; skills is a fixed list defined in code.
+//  - payments is stored inside the job once it is paid; worker_applications, next_of_kin, job_declines and
+//    price_proposals are embedded in their parent records. They are separate tables here to show the relationships.
+//  - Times are stored as epoch milliseconds in the app; they are drawn as timestamps here for readability.
+
+Project quickfix {
+  database_type: 'PostgreSQL'
+  Note: 'QuickFix: on-demand skilled workers (plumber, electrician, carpenter, painter, welder)'
+}
+
+Enum user_role {
+  customer
+  worker
+  admin
+}
+
+Enum verification_status {
+  none
+  pending
+  verified
+  rejected
+}
+
+Enum doc_review_status {
+  pending
+  approved
+  rejected
+}
+
+Enum job_status {
+  searching
+  negotiating
+  accepted
+  arrived
+  in_progress
+  completed
+  paid
+  cancelled
+  unmatched
+}
+
+Enum ledger_kind {
+  earning
+  withdrawal
+  deposit
+  payment
+}
+
+Enum party {
+  customer
+  worker
+}
+
+Table users {
+  id varchar [pk]
+  phone varchar [unique, not null]
+  email varchar [unique, note: 'admins sign in with email + password']
+  full_name varchar [not null]
+  role user_role [not null]
+  is_phone_verified boolean [not null, default: false]
+  code_salt varchar
+  code_hash varchar [note: 'salted scrypt hash of the permanent login code']
+  fail_count int [default: 0]
+  locked_until timestamp
+  seed_fp varchar [note: 'fingerprint of the ADMIN_PASSWORD an admin was seeded with']
+  added_by varchar [note: 'admin who added this admin']
+  wallet_balance decimal(10,2) [default: 0, note: 'customers: QuickFix account balance']
+  trips int [default: 0, note: 'customers: running total']
+  spent decimal(10,2) [default: 0, note: 'customers: running total']
+  created_at timestamp [not null]
+}
+
+Table skills {
+  id varchar [pk, note: 'plumber, electrician, carpenter, painter, welder']
+  name varchar [not null]
+  icon varchar
+  base_price decimal(10,2) [not null, note: 'starting (minimum) price']
+  blurb varchar
+}
+
+Table workers {
+  user_id varchar [pk]
+  bio text
+  years_experience int
+  national_id_number varchar
+  base_district varchar
+  verification_status verification_status [not null, default: 'none']
+  rejection_reason varchar
+  applied_at timestamp
+  verified_at timestamp
+  is_available boolean [not null, default: false]
+  wallet_balance decimal(10,2) [not null, default: 0]
+  average_rating decimal(3,2) [default: 0]
+  total_ratings int [default: 0]
+  total_jobs_completed int [default: 0]
+  total_earned decimal(12,2) [default: 0]
+  total_commission decimal(12,2) [default: 0]
+  jobs_paid int [default: 0]
+  total_withdrawn decimal(12,2) [default: 0]
+}
+
+Table worker_skills {
+  worker_id varchar [not null]
+  skill_id varchar [not null]
+
+  indexes {
+    (worker_id, skill_id) [pk]
+  }
+}
+
+Table worker_applications {
+  worker_id varchar [pk]
+  email varchar
+  dob varchar
+  address varchar
+  province varchar
+  city varchar
+  service_areas varchar
+  skills_text text
+  rates varchar
+  previous_work text
+}
+
+Table next_of_kin {
+  worker_id varchar [pk]
+  name varchar [not null]
+  relationship varchar [not null]
+  phone varchar [not null]
+}
+
+Table worker_docs {
+  id varchar [pk]
+  worker_id varchar [not null]
+  type varchar [not null, note: 'nrcFront, nrcBack, certificate, proofOfAddress, profilePhoto, license, previousWork']
+  label varchar
+  review_status doc_review_status [not null, default: 'pending']
+  rejection_reason varchar
+  file_data text [note: 'the uploaded image or PDF (stored as a data URL)']
+  submitted_at timestamp
+}
+
+Table worker_presence {
+  worker_id varchar [pk]
+  lat decimal(9,6) [not null]
+  lng decimal(9,6) [not null]
+  at timestamp [not null, note: 'last heartbeat']
+}
+
+Table jobs {
+  id varchar [pk]
+  customer_id varchar [not null]
+  worker_id varchar [note: 'set when a technician accepts']
+  skill_id varchar [not null]
+  description text [not null]
+  address varchar
+  lat decimal(9,6) [not null]
+  lng decimal(9,6) [not null]
+  status job_status [not null, default: 'searching']
+  quoted_price decimal(10,2) [not null, note: 'starting price, also the minimum']
+  agreed_price decimal(10,2) [note: 'locked once both sides agree']
+  final_price decimal(10,2)
+  price_agreed_at timestamp
+  commission_rate_applied decimal(4,3) [not null]
+  worker_start_lat decimal(9,6)
+  worker_start_lng decimal(9,6)
+  search_started_at timestamp
+  created_at timestamp [not null]
+  accepted_at timestamp
+  departed_at timestamp
+  arrived_at timestamp
+  started_at timestamp
+  completed_at timestamp
+  cancelled_at timestamp
+  cancel_reason varchar
+  rating int
+  review text
+}
+
+Table job_declines {
+  job_id varchar [not null]
+  worker_id varchar [not null]
+
+  indexes {
+    (job_id, worker_id) [pk]
+  }
+}
+
+Table price_proposals {
+  job_id varchar [pk, note: 'only the latest proposal is kept']
+  price decimal(10,2) [not null]
+  proposed_by party [not null]
+  at timestamp [not null]
+}
+
+Table messages {
+  id varchar [pk]
+  job_id varchar [not null]
+  sender party [not null]
+  text text [not null]
+  at timestamp [not null]
+}
+
+Table payments {
+  id varchar [pk]
+  job_id varchar [unique, not null]
+  worker_id varchar [not null]
+  total_amount decimal(10,2) [not null]
+  commission_amount decimal(10,2) [not null]
+  worker_payout_amount decimal(10,2) [not null]
+  payment_method varchar [not null, default: 'platform']
+  transaction_reference varchar
+  paid_at timestamp [not null]
+}
+
+Table wallet_ledger {
+  id varchar [pk]
+  owner_id varchar [not null, note: 'a customer or a technician']
+  kind ledger_kind [not null]
+  amount decimal(10,2) [not null, note: 'negative for money out']
+  balance_after decimal(10,2) [not null]
+  job_id varchar
+  description varchar
+  created_at timestamp [not null]
+}
+
+Table platform {
+  id int [pk, note: 'a single row']
+  commission_rate decimal(4,3) [not null]
+  gmv decimal(12,2) [default: 0]
+  commission_earned decimal(12,2) [default: 0]
+  worker_payouts decimal(12,2) [default: 0]
+  jobs_paid int [default: 0]
+  commission_withdrawn decimal(12,2) [default: 0]
+}
+
+Table platform_withdrawals {
+  id varchar [pk]
+  admin_id varchar [not null]
+  amount decimal(10,2) [not null]
+  provider varchar [not null]
+  phone varchar [not null]
+  reference varchar
+  balance_after decimal(12,2)
+  created_at timestamp [not null]
+}
+
+Ref: users.added_by > users.id
+Ref: workers.user_id - users.id
+Ref: worker_skills.worker_id > workers.user_id
+Ref: worker_skills.skill_id > skills.id
+Ref: worker_applications.worker_id - workers.user_id
+Ref: next_of_kin.worker_id - workers.user_id
+Ref: worker_docs.worker_id > workers.user_id
+Ref: worker_presence.worker_id - workers.user_id
+Ref: jobs.customer_id > users.id
+Ref: jobs.worker_id > workers.user_id
+Ref: jobs.skill_id > skills.id
+Ref: job_declines.job_id > jobs.id
+Ref: job_declines.worker_id > workers.user_id
+Ref: price_proposals.job_id - jobs.id
+Ref: messages.job_id > jobs.id
+Ref: payments.job_id - jobs.id
+Ref: payments.worker_id > workers.user_id
+Ref: wallet_ledger.owner_id > users.id
+Ref: wallet_ledger.job_id > jobs.id
+Ref: platform_withdrawals.admin_id > users.id
