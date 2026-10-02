@@ -88,6 +88,13 @@ export function acceptJob(db: DB, job: Job, workerId: string, start: LatLng | un
   job.worker_start = start ?? positionOf(db, workerId) ?? job.location;
 }
 
+/** Both sides have agreed a price, so the technician sets off right away: navigation and tracking start with no extra tap. */
+export function startTrip(db: DB, job: Job, now: number) {
+  job.status = "accepted";
+  job.departed_at = now;
+  job.worker_start = positionOf(db, job.worker_id) ?? job.worker_start ?? job.location;
+}
+
 /** Takes the job back from its technician and puts it out to the others, clearing everything agreed with that technician. */
 export function releaseJob(db: DB, job: Job, now: number) {
   if (job.worker_id && !job.tried.includes(job.worker_id)) job.tried.push(job.worker_id);
@@ -108,6 +115,12 @@ export function releaseJob(db: DB, job: Job, now: number) {
 /** Lazily advances a job's state machine. Returns true when the job was modified. */
 export function advanceJob(db: DB, job: Job, now: number): boolean {
   let dirty = false;
+
+  // A price agreed before trips started automatically (the technician used to confirm separately) still sets off.
+  if (job.status === "negotiating" && job.agreed_price !== undefined && job.worker_id) {
+    startTrip(db, job, now);
+    dirty = true;
+  }
 
   if (job.status === "negotiating" && job.accepted_at && now - job.accepted_at > cfg().negotiationMs) {
     releaseJob(db, job, now);

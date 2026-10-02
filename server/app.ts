@@ -52,6 +52,7 @@ import {
   isEligible,
   offerView,
   payJob,
+  startTrip,
 } from "./engine";
 
 export interface Req {
@@ -768,11 +769,13 @@ function assertCovers(c: Ctx, job: Job, price: number, asking: "customer" | "wor
   );
 }
 
-function agree(job: Job, price: number, now: number) {
+/** Locks the price and sends the technician on their way: agreeing is the confirmation, so there is no second step. */
+function agree(db: DB, job: Job, price: number, now: number) {
   job.agreed_price = price;
   job.final_price = price;
   job.price_agreed_at = now;
   job.proposal = undefined;
+  startTrip(db, job, now);
 }
 
 route("POST", "/api/jobs/:id/price/propose", (c) => {
@@ -790,7 +793,7 @@ route("POST", "/api/jobs/:id/price/propose", (c) => {
   // Proposing exactly what the other person already proposed is the same as accepting it.
   if (job.proposal && job.proposal.by !== me && job.proposal.price === price) {
     assertCovers(c, job, price, me);
-    agree(job, price, c.now);
+    agree(c.db, job, price, c.now);
   } else job.proposal = { price, by: me, at: c.now };
   c.dirty = true;
   return { job: jobView(c.db, job, c.now, me) };
@@ -805,24 +808,12 @@ route("POST", "/api/jobs/:id/price/accept", (c) => {
   if (!job.proposal) throw bad("There is no price proposal to accept");
   if (job.proposal.by === me) throw bad("The other person has to accept your proposal");
   assertCovers(c, job, job.proposal.price, me);
-  agree(job, job.proposal.price, c.now);
+  agree(c.db, job, job.proposal.price, c.now);
   c.dirty = true;
   return { job: jobView(c.db, job, c.now, me) };
 });
 
-/** Once the price is agreed the technician confirms it and starts travelling. */
-route("POST", "/api/worker/jobs/:id/depart", (c) => {
-  const { w, job } = workerJob(c, ["negotiating"]);
-  if (job.agreed_price === undefined) throw bad("Agree a price with the customer first");
-  const start = c.body?.location ? loc(c.body.location) : positionOf(c.db, w.user_id);
-  if (start) setPresence(c, w.user_id, start);
-  job.status = "accepted";
-  job.departed_at = c.now;
-  job.worker_start = start ?? job.location;
-  return { job: jobView(c.db, job, c.now, "worker") };
-});
-
-/** The technician can't agree with the customer: the request goes back out to the other technicians. */
+/** The technician can't agree with the customer: the request goes back out to the other technicians. (Only before a price is agreed: after that they are on their way.) */
 route("POST", "/api/worker/jobs/:id/release", (c) => {
   const { w, job } = workerJob(c, ["negotiating"]);
   void w;

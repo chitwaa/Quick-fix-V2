@@ -258,6 +258,11 @@ function paintView() {
   else key = `tab:${tab}:${w.is_available}`;
 
   if (key !== renderKey) {
+    if (job && job.status === "accepted" && renderKey === `job:${job.id}:negotiating`) {
+      // Whoever said yes last, the technician is now on their way and navigation starts.
+      toast(`Price agreed: ${money(job.agreed_price ?? job.quoted_price)}. Head over to the customer.`, "success");
+      void say(`Price agreed, ${spokenMoney(job.agreed_price ?? job.quoted_price)}.`);
+    }
     renderKey = key;
     lastNego = "";
     if (!w) return viewApply();
@@ -493,16 +498,12 @@ function paintNego(job: JobView) {
   if (k === lastNego) return;
   lastNego = k;
   const first = job.customer?.name.split(" ")[0] || "The customer";
-  el.innerHTML = negoHtml(job, "worker", first) + (job.agreed_price !== undefined ? `<button class="btn btn-green btn-lg mt" id="depart">Confirm ${money(job.agreed_price)} and head over</button>` : "");
+  el.innerHTML = negoHtml(job, "worker", first);
   bindNego(el, job, (nj) => {
+    // An agreed price starts the trip at once, so the view may need to switch to navigation, not just redraw the panel.
     state.active_job = nj;
     lastNego = "";
-    paintNego(nj);
-  });
-  document.getElementById("depart")?.addEventListener("click", () => {
-    const btn = document.getElementById("depart") as HTMLButtonElement;
-    btn.disabled = true;
-    void action(job, "depart", { location: myPos });
+    paintView();
   });
 }
 
@@ -521,7 +522,7 @@ function confirmRelease(job: JobView) {
   });
 }
 
-async function action(job: JobView, verb: "arrived" | "start" | "complete" | "depart" | "release", body: object = {}) {
+async function action(job: JobView, verb: "arrived" | "start" | "complete" | "release", body: object = {}) {
   try {
     await api("POST", `/worker/jobs/${job.id}/${verb}`, body);
     await refresh();

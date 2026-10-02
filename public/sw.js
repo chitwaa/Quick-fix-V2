@@ -5,7 +5,7 @@
  * - Map tiles and third-party libraries use bounded runtime caches.
  * Bump VERSION whenever the precache list changes.
  */
-const VERSION = "qf-v6";
+const VERSION = "qf-v7";
 const SHELL = `${VERSION}-shell`;
 const RUNTIME = `${VERSION}-runtime`;
 const TILES = `${VERSION}-tiles`;

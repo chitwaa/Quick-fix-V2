@@ -82,7 +82,6 @@ async function main() {
   // ---- 3. run a job to the end, then watch it leave the hot document ----
   assert.equal((await call("POST", `/api/jobs/${job.id}/price/propose`, { price: 150 }, cust.token)).job.proposal.by, "customer");
   assert.equal((await call("POST", `/api/jobs/${job.id}/price/accept`, {}, tech.token)).job.agreed_price, 150);
-  await call("POST", `/api/worker/jobs/${job.id}/depart`, { location: NEAR }, tech.token);
   await call("POST", "/api/worker/location", LUSAKA, tech.token);
   await call("GET", `/api/jobs/${job.id}`, undefined, cust.token); // arrival is noticed
   await call("POST", `/api/worker/jobs/${job.id}/start`, {}, tech.token);
@@ -139,7 +138,6 @@ async function main() {
     await call("POST", `/api/worker/jobs/${j.id}/accept`, { location: NEAR }, tech.token);
     await call("POST", `/api/jobs/${j.id}/price/propose`, { price: 150 }, cust.token);
     await call("POST", `/api/jobs/${j.id}/price/accept`, {}, tech.token);
-    await call("POST", `/api/worker/jobs/${j.id}/depart`, { location: LUSAKA }, tech.token);
     await call("POST", "/api/worker/location", LUSAKA, tech.token);
     await call("GET", `/api/jobs/${j.id}`, undefined, cust.token);
     await call("POST", `/api/worker/jobs/${j.id}/start`, {}, tech.token);

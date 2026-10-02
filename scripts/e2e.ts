@@ -4,6 +4,7 @@ process.env.ADMIN_PASSWORD = "correct horse battery";
 process.env.SEED_WORKER_PHONE = "0977123456";
 process.env.SEED_WORKER_NAME = "Patrick Nkhoma";
 import { handle } from "../server/app";
+import { advanceJob } from "../server/engine";
 import assert from "assert";
 
 async function call(method: string, path: string, body?: any, token?: string, query: Record<string, string> = {}) {
@@ -120,8 +121,7 @@ export const done = (async () => {
   // ---- price negotiation: the starting price is the minimum, both sides must agree, then it is locked
   const propose = (tok: string, price: number, id = job.id) => call("POST", `/api/jobs/${id}/price/propose`, { price }, tok);
   const acceptPrice = (tok: string, id = job.id) => call("POST", `/api/jobs/${id}/price/accept`, {}, tok);
-  const depart = (tok: string, id = job.id) => call("POST", `/api/worker/jobs/${id}/depart`, { location: NEAR }, tok);
-  assert.equal((await depart(welder.token)).http, 400, "can't start travelling before a price is agreed");
+  assert.equal((await call("POST", `/api/worker/jobs/${job.id}/arrived`, {}, welder.token)).http, 400, "can't claim to have arrived before a price is agreed and the trip started");
   assert.equal((await propose(custTok, 200)).http, 400, "below the starting price");
   assert.match((await propose(custTok, 700)).error, /at most K660/);
   assert.equal((await propose(cust.token, 300)).http, 404, "outsiders can't negotiate");
@@ -149,12 +149,17 @@ export const done = (async () => {
   const agreed = await acceptPrice(welder.token);
   assert.equal(agreed.job.agreed_price, 220);
   assert.equal(agreed.job.proposal, undefined);
+  assert.equal(agreed.job.status, "accepted", "agreeing the price sends the technician off: no extra confirm step");
   assert.equal((await call("GET", "/api/customer/profile", undefined, custTok)).held, 220, "agreeing sets the K220 aside straight away");
   assert.equal((await propose(custTok, 300)).http, 400, "locked: the customer can't change it");
   assert.equal((await propose(welder.token, 300)).http, 400, "locked: the technician can't change it");
   assert.equal((await acceptPrice(custTok)).http, 400);
-  assert.equal((await depart(custTok)).http, 403, "only the technician starts the trip");
-  assert.equal((await depart(welder.token)).job.status, "accepted", "once agreed, the technician confirms and starts coming");
+  assert.equal((await call("POST", `/api/worker/jobs/${job.id}/depart`, {}, welder.token)).http, 404, "there is no separate depart step any more");
+  assert.equal((await call("POST", `/api/worker/jobs/${job.id}/release`, {}, welder.token)).http, 400, "once agreed the technician is committed and can't let the job go");
+  const onTheWay = (await call("GET", `/api/jobs/${job.id}`, undefined, custTok)).job;
+  assert.equal(onTheWay.status, "accepted", "the customer sees the technician coming");
+  assert.ok(onTheWay.worker.eta_sec > 0 && onTheWay.worker.distance_km > 1, "with distance and ETA from the first moment");
+  assert.equal((await call("GET", "/api/worker/state", undefined, welder.token)).active_job.status, "accepted", "and the technician is navigating");
   assert.equal((await propose(custTok, 300)).http, 400, "and the price is still locked on the road");
 
   // ---- arrival is detected from the welder's real GPS, then the job runs
@@ -183,7 +188,7 @@ export const done = (async () => {
   assert.equal((await propose(custTok, 260, j2.id)).job.proposal.price, 260);
   const auto = await propose(welder.token, 260, j2.id);
   assert.equal(auto.job.agreed_price, 260, "proposing the same price the other side proposed is an agreement");
-  assert.equal((await depart(welder.token, j2.id)).job.status, "accepted");
+  assert.equal(auto.job.status, "accepted", "and it starts the trip just the same");
   await call("POST", `/api/worker/jobs/${j2.id}/start`, {}, welder.token);
   // the money agreed for a job in progress can't be withdrawn out from under the technician
   const heldNow = await call("GET", "/api/customer/profile", undefined, custTok);
@@ -361,24 +366,24 @@ export const done = (async () => {
   assert.equal(cantCover.http, 400);
   assert.match(cantCover.error, /customer's balance doesn't cover K200/);
   assert.equal((await topUp(balNow - 50)).http, 200, "the customer puts the money back");
-  assert.equal((await acceptPrice(p2.token, r6.id)).job.agreed_price, 200, "now the technician's yes goes through");
-  await call("POST", `/api/worker/jobs/${r6.id}/release`, {}, p2.token);
+  await call("POST", `/api/worker/jobs/${r6.id}/release`, {}, p2.token); // the technician can't agree with the customer, so lets it go
   const fresh = (await call("GET", `/api/jobs/${r6.id}`, undefined, custTok)).job;
   assert.equal(fresh.status, "searching");
-  assert.equal(fresh.agreed_price, undefined, "the old agreement is gone");
+  assert.equal(fresh.agreed_price, undefined);
   assert.equal(fresh.final_price, undefined);
-  assert.equal(fresh.proposal, undefined);
+  assert.equal(fresh.proposal, undefined, "the old technician's proposal is gone");
   await call("POST", `/api/worker/jobs/${r6.id}/accept`, { location: NEAR }, tech.token);
-  assert.equal((await depart(tech.token, r6.id)).http, 400, "the next technician can't inherit the previous price and skip negotiating");
-  assert.equal((await call("GET", `/api/jobs/${r6.id}`, undefined, custTok)).job.agreed_price, undefined);
+  const next = (await call("GET", `/api/jobs/${r6.id}`, undefined, custTok)).job;
+  assert.equal(next.status, "negotiating", "the next technician starts a fresh negotiation: nobody travels on the previous price");
+  assert.equal(next.proposal, undefined);
+  assert.equal(next.agreed_price, undefined);
   await call("POST", `/api/jobs/${r6.id}/cancel`, {}, custTok);
 
   // ---- a negotiation nobody finishes doesn't trap the customer and technician forever
   process.env.NEGOTIATION_MIN = "0.02"; // 1.2 seconds
   const r7 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Stalled", location: LUSAKA }, custTok)).job;
   await call("POST", `/api/worker/jobs/${r7.id}/accept`, { location: NEAR }, p2.token);
-  await propose(p2.token, 200, r7.id);
-  await acceptPrice(custTok, r7.id); // agreed, but the technician never sets off
+  await propose(p2.token, 200, r7.id); // the customer never answers
   await sleep(1500);
   const stalled = (await call("GET", `/api/jobs/${r7.id}`, undefined, custTok)).job;
   assert.equal(stalled.status, "searching", "a stalled negotiation goes back out to other technicians");
@@ -387,6 +392,15 @@ export const done = (async () => {
   assert.equal((await call("GET", "/api/worker/state", undefined, p2.token)).offer, null, "and isn't offered the same job again");
   delete process.env.NEGOTIATION_MIN;
   await call("POST", `/api/jobs/${r7.id}/cancel`, {}, custTok);
+
+  // a price agreed under the old "technician confirms, then goes" flow (a job in flight during an upgrade) still sets off by itself
+  const now = Date.now();
+  const oldDb: any = { workers: { w1: { user_id: "w1" } }, presence: { w1: { lat: NEAR.lat, lng: NEAR.lng, at: now } }, jobs: {} };
+  const oldJob: any = { id: "old", status: "negotiating", worker_id: "w1", agreed_price: 200, accepted_at: now, location: LUSAKA, tried: [] };
+  assert.equal(advanceJob(oldDb, oldJob, now), true);
+  assert.equal(oldJob.status, "accepted");
+  assert.deepEqual(oldJob.worker_start, NEAR, "starting from where the technician actually is");
+  assert.equal(oldJob.departed_at, now);
 
   // two technicians tap Accept in the same instant: exactly one gets the job
   const r4 = (await call("POST", "/api/jobs", { skill_id: "plumber", description: "Broken tap", location: LUSAKA }, custTok)).job;
