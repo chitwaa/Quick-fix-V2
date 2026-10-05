@@ -126,12 +126,24 @@ $("#changeBtn").addEventListener("click", back);
 $("#changeBtn2").addEventListener("click", back);
 
 /* 2. the code (demo: always 123456). Signs in, or creates the account tied to this number. */
+
+/** Puts digits into the boxes from box `i` on, then moves to the next empty box (or submits once all are filled). */
+function fillFrom(i: number, digits: string) {
+  for (let j = 0; j < digits.length && i + j < LEN; j++) boxes[i + j].value = digits[j];
+  boxes.forEach((x) => x.classList.toggle("filled", !!x.value));
+  if (boxes.every((x) => x.value)) return void otpForm.requestSubmit();
+  (boxes.find((x, j) => j >= i && !x.value) ?? boxes[Math.min(LEN - 1, i + digits.length)]).focus();
+}
+
 boxes.forEach((b, i) => {
-  b.addEventListener("input", () => {
-    b.value = b.value.replace(/\D/g, "").slice(-1);
-    b.classList.toggle("filled", !!b.value);
-    if (b.value && boxes[i + 1]) boxes[i + 1].focus();
-    if (boxes.every((x) => x.value)) otpForm.requestSubmit();
+  b.addEventListener("input", (e) => {
+    // One typed digit replaces what was in the box. Several at once (typed fast, pasted, or the keyboard's
+    // suggested code) are spread across the boxes.
+    const typed = (e as InputEvent).data;
+    const digits = (typed && typed.length === 1 ? typed : b.value).replace(/\D/g, "");
+    b.value = "";
+    if (!digits) return void b.classList.remove("filled");
+    fillFrom(i, digits);
   });
   b.addEventListener("keydown", (e) => {
     if (e.key === "Backspace" && !b.value && boxes[i - 1]) boxes[i - 1].focus();
@@ -140,11 +152,8 @@ boxes.forEach((b, i) => {
     const t = (e.clipboardData?.getData("text") || "").replace(/\D/g, "").slice(0, LEN);
     if (!t) return;
     e.preventDefault();
-    boxes.forEach((x, j) => {
-      x.value = t[j] || "";
-      x.classList.toggle("filled", !!x.value);
-    });
-    if (t.length === LEN) otpForm.requestSubmit();
+    boxes.forEach((x) => (x.value = ""));
+    fillFrom(0, t);
   });
 });
 

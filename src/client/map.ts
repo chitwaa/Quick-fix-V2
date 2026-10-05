@@ -2,12 +2,43 @@ import type { LatLng } from "../../shared/types";
 
 const ll = (p: LatLng): L.LatLngExpression => [p.lat, p.lng];
 
+/** Street map providers, in order. If one can't be reached (down, or blocked by a network filter) the next is used. */
+const TILES: { url: string; attribution: string }[] = [
+  { url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", attribution: "&copy; OpenStreetMap contributors" },
+  { url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", attribution: "Tiles &copy; Esri" },
+  { url: "https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png", attribution: "&copy; OpenStreetMap contributors, OSM France" },
+];
+const TILE_KEY = "qf_tiles";
+
+function addTiles(map: L.Map, i: number) {
+  const t = TILES[i];
+  const layer = L.tileLayer(t.url, { maxZoom: 19, attribution: t.attribution }).addTo(map);
+  if (i + 1 >= TILES.length) return;
+  let loaded = 0;
+  let failed = 0;
+  layer.on("tileload", () => loaded++);
+  layer.on("tileerror", () => {
+    // Several failures before a single success: this provider is unreachable from here, so move on (and remember it).
+    if (++failed < 3 || loaded > 0 || !map.hasLayer(layer)) return;
+    map.removeLayer(layer);
+    try {
+      sessionStorage.setItem(TILE_KEY, String(i + 1));
+    } catch {
+      /* storage unavailable */
+    }
+    addTiles(map, i + 1);
+  });
+}
+
 export function makeMap(el: HTMLElement, center: LatLng, zoom = 15): L.Map {
   const map = L.map(el, { zoomControl: false, attributionControl: true }).setView(ll(center), zoom);
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19,
-    attribution: "&copy; OpenStreetMap contributors",
-  }).addTo(map);
+  let start = 0;
+  try {
+    start = Math.min(TILES.length - 1, Math.max(0, Number(sessionStorage.getItem(TILE_KEY)) || 0));
+  } catch {
+    /* storage unavailable */
+  }
+  addTiles(map, start);
   L.control.zoom({ position: "topright" }).addTo(map);
   return map;
 }

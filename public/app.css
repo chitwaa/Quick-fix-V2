@@ -581,3 +581,12 @@ html, body { touch-action: manipulation; }
 
 .nego-bal { display: flex; justify-content: space-between; align-items: baseline; font-size: 0.84rem; color: var(--ink-2); padding: 0 2px; }
 .nego-bal b { color: var(--ink); font-variant-numeric: tabular-nums; }
+
+/* Location help: why the location isn't available and numbered steps to allow it on this browser */
+.loc-help { text-align: center; }
+.loc-help .sub { color: var(--ink-2); font-size: 0.88rem; margin-bottom: 12px; }
+.loc-steps { text-align: left; list-style: none; counter-reset: step; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.loc-steps li { counter-increment: step; position: relative; padding: 10px 12px 10px 44px; background: var(--surface-2); border-radius: 12px; font-size: 0.86rem; line-height: 1.45; color: var(--ink-2); }
+.loc-steps li::before { content: counter(step); position: absolute; left: 12px; top: 10px; width: 22px; height: 22px; border-radius: 50%; background: var(--blue); color: #fff; font-size: 0.75rem; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+.loc-steps b { color: var(--ink); font-weight: 600; }
+.wd-card .loc-help .icon-badge { margin-top: 0; }

@@ -1,5 +1,6 @@
 import type { CustomerProfile, JobView, LatLng, Skill } from "../../../shared/types";
-import { $, api, confirmSignOut, countUp, esc, fmtDist, fmtEta, getPosition, haversineKm, icon, money, moneySheet, openSheet, poll, requireRole, reverseGeocode, setSheet, toast, watchDevicePosition, watchIdle } from "../lib";
+import { $, api, confirmSignOut, countUp, esc, fmtDist, fmtEta, haversineKm, icon, money, moneySheet, openSheet, poll, requireRole, reverseGeocode, setSheet, toast, watchIdle } from "../lib";
+import { getPosition, locationHelpHtml, onLocationAllowed, watchDevicePosition, type LocFail } from "../locate";
 import { centerOn, fit, GlideMarker, makeMap, routeLine, type PinKind } from "../map";
 import { chatButton, chatReset, chatSync } from "../chat";
 import { bindNego, negoHtml, negoKey } from "../nego";
@@ -34,6 +35,10 @@ let line: L.Polyline | null = null;
 /** The device's real location. Customers can't move it: the technician comes to where the phone is. */
 let here: LatLng = { lat: -15.4167, lng: 28.2833 };
 let located = false;
+/** Still waiting for the first answer about the device's location. */
+let locating = true;
+/** Why the location couldn't be had, for the help screen. */
+let locFail: LocFail = "unavailable";
 let address = "Locating you";
 let skill: Skill | null = null;
 let job: JobView | null = null;
@@ -67,15 +72,34 @@ function ensurePin(p: LatLng) {
   else pin.moveTo(p, 600);
 }
 
+let lastGeocoded: LatLng | null = null;
+
+/** The first position after none: pin it, centre on it, name it, and swap the help screen for the booking screen. */
+function gotLocation(p: LatLng) {
+  here = p;
+  const first = !located;
+  located = true;
+  locating = false;
+  if (view === "job") return; // the job keeps the spot it was requested from
+  ensurePin(p);
+  if (first) centerOn(map, p);
+  if (!lastGeocoded || haversineKm(p, lastGeocoded) * 1000 > 40) {
+    lastGeocoded = p;
+    void relocate(p);
+  }
+  if (first && view === "home") void showHome();
+}
+
 /** Asks the device for its position. Without it nothing can be requested, so the home screen explains why. */
 async function acquireLocation(): Promise<boolean> {
   const g = await getPosition();
-  if (!g.real) return false;
-  here = g.pos;
-  located = true;
-  ensurePin(here);
-  centerOn(map, here);
-  void relocate(here);
+  locating = false;
+  if (!g.ok) {
+    locFail = g.fail;
+    return located; // the watch may have found it meanwhile
+  }
+  if (g.stale) toast("Using your last known location until your phone gets a fresh fix.");
+  gotLocation(g.pos);
   return true;
 }
 
@@ -83,17 +107,7 @@ let following = false;
 function followDevice() {
   if (following) return;
   following = true;
-  let lastGeocoded = here;
-  watchDevicePosition((p) => {
-    here = p;
-    located = true;
-    if (view === "job") return; // the job keeps the spot it was requested from
-    ensurePin(p);
-    if (haversineKm(p, lastGeocoded) * 1000 > 40) {
-      lastGeocoded = p;
-      void relocate(p);
-    }
-  });
+  watchDevicePosition(gotLocation);
 }
 
 /* ------------------------------------------------- technicians on the map */
@@ -174,23 +188,27 @@ async function showHome() {
   clearTracking();
   chatReset();
 
-  if (!located) {
-    render(`${tabsHtml("book")}<div class="center stagger">${badge("pin", "amber")}<h2>Turn on location</h2>
-      <p class="sub">QuickFix uses your phone's location to find technicians near you and tell them where to come. Allow location access, then try again.</p>
-      <button class="btn btn-primary btn-lg" id="retryLoc">Try again</button></div>`);
+  if (!located && locating) {
+    render(`${tabsHtml("book")}<div class="center"><div class="spinner"></div><h2>Finding your location</h2>
+      <p class="sub">If your phone asks, tap <b>Allow</b> so technicians know where to come.</p></div>`);
     bindTabs();
+    return;
+  }
+
+  if (!located) {
+    render(`${tabsHtml("book")}<div class="stagger loc-help">${locationHelpHtml(locFail, "QuickFix needs your location to find technicians near you and tell them where to come.")}
+      <button class="btn btn-primary btn-lg" id="retryLoc">Try again</button>
+      <button class="link-btn block mt-s" id="reloadLoc" type="button">Reload the page</button></div>`);
+    bindTabs();
+    $("#reloadLoc").addEventListener("click", () => location.reload());
     $("#retryLoc").addEventListener("click", async () => {
       const btn = $<HTMLButtonElement>("#retryLoc");
       btn.disabled = true;
-      btn.textContent = "Looking for you";
-      if (await acquireLocation()) {
-        followDevice();
-        void showHome();
-      } else {
-        btn.disabled = false;
-        btn.textContent = "Try again";
-        toast("We still can't see your location. Check your browser or phone settings.", "error");
-      }
+      btn.innerHTML = `<span class="mini-spin"></span> Looking for you`;
+      if (await acquireLocation()) return void showHome();
+      if (view !== "home" || located) return;
+      void showHome(); // the reason may have changed (e.g. blocked -> no signal), so redraw the steps
+      toast(locFail === "denied" ? "Location is still blocked. Follow the steps, then tap Try again." : "Still no location. Follow the steps, then tap Try again.", "error");
     });
     return;
   }
@@ -637,8 +655,13 @@ async function boot() {
   config = await api<Config>("GET", "/config");
   map = makeMap($("#map"), here);
   watchIdle(() => view === "job", () => user.full_name);
-  await acquireLocation();
+  // Location is looked for in the background: a job in progress doesn't need it, and the home screen shows
+  // "Finding your location" until it arrives (or how to allow it, if the browser says no).
   followDevice();
+  onLocationAllowed(() => void acquireLocation());
+  void acquireLocation().then(() => {
+    if (view === "home" && !located) void showHome(); // swap "Finding your location" for the help screen
+  });
   await resume();
 }
 

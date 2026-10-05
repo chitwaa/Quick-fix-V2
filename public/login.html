@@ -57,12 +57,12 @@
       <h1 id="codeTitle">Enter the code</h1>
       <p class="auth-sub">Sent to <b id="sentTo"></b></p>
       <div class="otp-boxes" id="otpBoxes">
-        <input inputmode="numeric" maxlength="1" aria-label="Digit 1" autocomplete="one-time-code">
-        <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
-        <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
-        <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
-        <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
-        <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 1" autocomplete="one-time-code">
+        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 2">
+        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 3">
+        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 4">
+        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 5">
+        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 6">
       </div>
       <p class="err-text center" id="otpErr" style="min-height:1.3em"></p>
       <button class="btn btn-primary btn-lg" id="verifyBtn" type="submit">Verify</button>

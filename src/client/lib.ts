@@ -1,6 +1,5 @@
 import type { LatLng, Role } from "../../shared/types";
 
-export const LUSAKA: LatLng = { lat: -15.4167, lng: 28.2833 };
 const TOKEN = "qf_token";
 const USER = "qf_user";
 
@@ -137,53 +136,41 @@ export function toast(msg: string, kind: "info" | "error" | "success" = "info") 
   toastTimer = window.setTimeout(() => t!.classList.remove("show"), 3800);
 }
 
-/** Development only: on localhost, ?fakeloc=lat,lng stands in for the device location so the app can be tried on a laptop. */
-function fakeLoc(): LatLng | null {
-  if (location.hostname !== "localhost") return null;
+async function getJson(url: string, ms = 5000): Promise<any> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
   try {
-    const q = new URLSearchParams(location.search).get("fakeloc");
-    if (q) sessionStorage.setItem("qf_fakeloc", q);
-    const [lat, lng] = (sessionStorage.getItem("qf_fakeloc") || "").split(",").map(Number);
-    return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
-  } catch {
-    return null;
+    const r = await fetch(url, { signal: ctrl.signal });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return await r.json();
+  } finally {
+    clearTimeout(t);
   }
 }
 
-/** Follows the device's real position. Returns a stop function. */
-export function watchDevicePosition(cb: (p: LatLng) => void): () => void {
-  if (fakeLoc() || !("geolocation" in navigator)) return () => undefined;
-  const id = navigator.geolocation.watchPosition((p) => cb({ lat: p.coords.latitude, lng: p.coords.longitude }), () => undefined, { enableHighAccuracy: true, maximumAge: 5000 });
-  return () => navigator.geolocation.clearWatch(id);
-}
-
-export async function getPosition(): Promise<{ pos: LatLng; real: boolean }> {
-  const fallback = () => ({
-    pos: { lat: LUSAKA.lat + (Math.random() - 0.5) * 0.01, lng: LUSAKA.lng + (Math.random() - 0.5) * 0.01 },
-    real: false,
-  });
-  const fake = fakeLoc();
-  if (fake) return { pos: fake, real: true };
-  if (!("geolocation" in navigator)) return fallback();
-  return new Promise((resolve) => {
-    navigator.geolocation.getCurrentPosition(
-      (p) => resolve({ pos: { lat: p.coords.latitude, lng: p.coords.longitude }, real: true }),
-      () => resolve(fallback()),
-      { enableHighAccuracy: true, timeout: 6000, maximumAge: 30000 },
-    );
-  });
-}
-
+/** A short street/area name for a position. OpenStreetMap first; a second service if that one is slow or blocked. */
 export async function reverseGeocode(p: LatLng): Promise<string> {
-  try {
-    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&lat=${p.lat}&lon=${p.lng}`);
-    const j = await r.json();
-    const a = j.address || {};
-    const line = [a.road || a.neighbourhood || a.suburb, a.suburb || a.city_district || a.city].filter(Boolean);
-    return line.length ? [...new Set(line)].join(", ") : j.display_name?.split(",").slice(0, 2).join(",") || "Pinned location";
-  } catch {
-    return "Pinned location";
+  const lookups: (() => Promise<string>)[] = [
+    async () => {
+      const j = await getJson(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&lat=${p.lat}&lon=${p.lng}`);
+      const a = j.address || {};
+      const line = [a.road || a.neighbourhood || a.suburb, a.suburb || a.city_district || a.city].filter(Boolean);
+      return line.length ? [...new Set(line)].join(", ") : j.display_name?.split(",").slice(0, 2).join(",") || "";
+    },
+    async () => {
+      const j = await getJson(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${p.lat}&longitude=${p.lng}&localityLanguage=en`);
+      return [...new Set([j.locality, j.city].filter(Boolean))].join(", ");
+    },
+  ];
+  for (const lookup of lookups) {
+    try {
+      const line = await lookup();
+      if (line) return line;
+    } catch {
+      /* try the next one */
+    }
   }
+  return "Your current location";
 }
 
 export const haversineKm = (a: LatLng, b: LatLng) => {

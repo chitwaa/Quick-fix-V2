@@ -1,5 +1,6 @@
 import type { JobView, LatLng, OfferView, WalletSummary, Worker } from "../../../shared/types";
-import { $, api, beep, confirmSignOut, countUp, esc, fmtDist, fmtEta, forgetPhoto, getPosition, haversineKm, hydratePhotos, icon, money, moneySheet, openSheet, photoToDataUrl, poll, requireRole, setSheet, toast, watchDevicePosition, watchIdle } from "../lib";
+import { $, api, beep, confirmSignOut, countUp, esc, fmtDist, fmtEta, forgetPhoto, haversineKm, hydratePhotos, icon, money, moneySheet, openSheet, photoToDataUrl, poll, requireRole, setSheet, toast, watchIdle } from "../lib";
+import { getPosition, locationHelpHtml, onLocationAllowed, watchDevicePosition, type LocFail } from "../locate";
 import { centerOn, fit, GlideMarker, keepInView, makeMap, routeLine } from "../map";
 import { chatButton, chatReset, chatSync } from "../chat";
 import { bindNego, negoHtml, negoKey } from "../nego";
@@ -59,21 +60,44 @@ const badge = (name: string, tone = "") => `<div class="icon-badge ${tone}">${ic
 
 /* ------------------------------------------------------------ location */
 
+/** A real position from the phone. Until the first one arrives, myPos is only a map default and is never sent. */
+function gotFix(p: LatLng) {
+  const first = !realGps;
+  myPos = p;
+  realGps = true;
+  me.moveTo(myPos, first ? 1 : 800);
+  if (first && !state?.active_job) centerOn(map, myPos);
+  onPosition();
+}
+
 let stopGps: (() => void) | null = null;
 function watchGps() {
-  if (!realGps || stopGps) return; // one watcher only, however many times the technician goes online
-  stopGps = watchDevicePosition((p) => {
-    myPos = p;
-    me.moveTo(myPos, 800);
-    onPosition();
-  });
+  if (stopGps) return; // one watcher only, however many times the technician goes online
+  stopGps = watchDevicePosition(gotFix);
 }
 
 function startHeartbeat() {
   clearInterval(heartbeat);
   heartbeat = window.setInterval(() => {
-    if (toggle.checked) void api("POST", "/worker/location", myPos).catch(() => undefined);
+    if (toggle.checked && realGps) void api("POST", "/worker/location", myPos).catch(() => undefined);
   }, 8000);
+}
+
+/** Going online needs a real location: say exactly why there isn't one and how to allow it, with a retry. */
+function locationSheet(fail: LocFail) {
+  if (document.getElementById("locSheet")) return;
+  const { el, close } = openSheet(
+    `<div class="loc-help">${locationHelpHtml(fail, "You need to share your location to go online, so customers near you can reach you.")}
+    <button class="btn btn-primary btn-lg" id="locRetry">Try again</button>
+    <button class="btn btn-secondary btn-lg" id="locClose" style="margin-top:10px">Not now</button></div>`,
+  );
+  el.parentElement!.id = "locSheet";
+  el.querySelector("#locClose")!.addEventListener("click", close);
+  el.querySelector("#locRetry")!.addEventListener("click", () => {
+    close();
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event("change"));
+  });
 }
 
 /* --------------------------------------------------- navigation + voice */
@@ -220,11 +244,14 @@ toggle.addEventListener("change", async () => {
   toggle.disabled = true;
   try {
     if (want) {
+      $("#onlineLabel").textContent = "Locating";
       const g = await getPosition();
-      if (!g.real) throw new Error("We can't see your location. Turn on location services for QuickFix, then try again.");
-      myPos = g.pos;
-      realGps = g.real;
-      me.moveTo(myPos, 600);
+      if (!g.ok) {
+        toggle.checked = false;
+        $("#onlineLabel").textContent = "Offline";
+        return locationSheet(g.fail);
+      }
+      gotFix(g.pos);
       centerOn(map, myPos);
       watchGps();
     }
@@ -236,6 +263,7 @@ toggle.addEventListener("change", async () => {
     toggle.checked = !want;
   } finally {
     toggle.disabled = false;
+    $("#onlineLabel").textContent = toggle.checked ? "Online" : "Offline";
   }
 });
 walletPill.addEventListener("click", () => {
@@ -657,7 +685,8 @@ function showOffer(o: OfferView) {
     primeVoice();
     ($("#accept", ov) as HTMLButtonElement).disabled = true;
     try {
-      await api("POST", `/worker/jobs/${o.job_id}/accept`, { location: myPos });
+      // Without a real fix yet, the server uses the last position this phone reported.
+      await api("POST", `/worker/jobs/${o.job_id}/accept`, realGps ? { location: myPos } : {});
       void say("Welcome to Quick Fix.", { interrupt: true });
       void say(`Job accepted. ${o.skill.name.toLowerCase()} for ${o.customer_first_name}, ${speakDistance(o.distance_km * 1000)} away. Talk to them about the problem and agree a price before you head over.`);
       close();
@@ -713,15 +742,18 @@ async function refresh() {
 async function boot() {
   map = makeMap($("#map"), myPos);
   me = new GlideMarker(map, myPos, "worker");
-  const g = await getPosition();
-  myPos = g.pos;
-  realGps = g.real;
-  me.moveTo(myPos, 1);
-  centerOn(map, myPos);
   watchIdle(() => !!state?.worker?.is_available || !!state?.active_job, () => user.full_name);
   startHeartbeat();
   poll(refresh, 3000);
+  // The position is found in the background, so jobs and offers load straight away even if the GPS is slow.
   watchGps();
+  onLocationAllowed(() => void getPosition().then((g) => g.ok && gotFix(g.pos)));
+  const g = await getPosition();
+  if (g.ok) return gotFix(g.pos);
+  // Online from before, but the phone isn't sharing its location now: say so once the state has loaded.
+  const fail = g.fail;
+  const nudge = () => (state ? state.worker?.is_available && !realGps && locationSheet(fail) : setTimeout(nudge, 500));
+  nudge();
 }
 
 boot().catch((e) => {
